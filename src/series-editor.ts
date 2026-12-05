@@ -1,6 +1,7 @@
 import { adjust, center, centeredFit, covers, cropAt, identity, initialCrop, neutral,
   type Adjustment, type Rect, type Transform } from './alignment.ts';
-import { exportPairJpeg } from './export-jpeg.ts';
+import { exportPairJpeg, paintBrandPreview } from './export-jpeg.ts';
+import { mountBrandEditor, type Branding } from './branding.ts';
 import { importPhoto, release } from './import-photo.ts';
 import { comparisonCrop, eyeView, operations, rhinoplastyFrontal, type Operation } from './profile.ts';
 import { paintFrame } from './render.ts';
@@ -82,6 +83,7 @@ const markup = `
   </div>
   <p id="series-export-status" class="profile-hint" role="status"></p>
   <div id="series-downloads" class="series-downloads"></div>
+  <details id="series-branding" class="brand-settings"></details>
   <button id="series-retry" class="quiet" hidden>Повторить подготовку</button>
   <div id="series-pairs"></div>
 </section>`;
@@ -130,7 +132,7 @@ function makePair(
   return pair;
 }
 
-export function mountSeries(root: HTMLElement, onChange: () => void, changePlan: () => void) {
+export function mountSeries(root: HTMLElement, onChange: () => void, changePlan: () => void, branding: Branding) {
   root.innerHTML = markup;
   const el = <T extends HTMLElement = HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!;
   const field = (id: string) => el<HTMLInputElement>(id);
@@ -157,6 +159,18 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   const bothGroups = () => shots.every(group => group.length > 0);
   const ready = () => count() > 0 && pairs.size === count() && [...pairs.values()].every(hasCoverage);
   const pairLabel = (pair: SeriesPair) => pair.view ? seriesViewLabel(operation, pair.view) : 'Один ракурс';
+  const brandKey = (pair: SeriesPair) => `${operation}:${pair.view ?? 'single'}`;
+  const brandEditor = mountBrandEditor(el<HTMLDetailsElement>('series-branding'), branding, () =>
+    [...pairs.values()].map(pair => ({
+      key: brandKey(pair),
+      label: pairLabel(pair),
+      caption: pairLabel(pair),
+      preview(canvas, appearance) {
+        paintBrandPreview(canvas, pair.before.photo, pair.after.photo, currentTransform(pair),
+          pair.crop, appearance, pair.framing.crop);
+      },
+    })),
+  );
 
   function forgetExports() {
     exportGeneration++;
@@ -184,7 +198,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     });
   }
 
-  function requestExports() {
+  function requestExports(delay = 0) {
     const status = el('series-export-status');
     if (loading.some(Boolean)) {
       status.textContent = 'Обрабатываем фотографии…';
@@ -211,14 +225,17 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     pendingExport = setTimeout(() => {
       pendingExport = null;
       void prepareExports();
-    }, 0);
+    }, delay);
   }
 
   function paintPair(id: ResultKey, pair: SeriesPair, updateControls: boolean) {
     paintFrame(el<HTMLCanvasElement>(`series-frame-${id}-0`), pair.before.photo, pair.crop);
     paintFrame(el<HTMLCanvasElement>(`series-frame-${id}-1`), pair.after.photo, pair.crop, currentTransform(pair));
     el(`series-coverage-${id}`).hidden = hasCoverage(pair);
-    if (!updateControls) return;
+    if (!updateControls) {
+      brandEditor.preview();
+      return;
+    }
 
     const { width, height } = pair.before.photo;
     const midpoint = center(pair.crop);
@@ -261,6 +278,8 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
         pair.source === 'eyes' ? 'Выравнивание по внешним уголкам глаз' :
         pair.source === 'forehead' ? 'Выравнивание по запасным опорам на лбу' :
           pair.framing.plan === 'close' ? 'Кадры отцентрированы. Проверьте масштаб съёмки.' : 'Кадры отцентрированы. Точные опоры не найдены.';
+      const shadowNote = (pair.source === 'eyes' || pair.source === 'forehead') &&
+        (pair.before.face?.relit || pair.after.face?.relit) ? ' · тени высветлены только для распознавания' : '';
       const { framing } = pair;
       const notice = framing.mismatch ? 'В одном кадре лицо целиком, в другом оно обрезано. Сверьте кадрирование и перспективу.' :
         framing.changed && framing.plan === 'wide' ? 'В обоих кадрах лицо целиком. Применён общий план.' :
@@ -269,7 +288,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
       const height = framing.crop.height / 4;
       return `<article class="series-pair">
         <div class="section-head"><h3>${label}</h3><span class="ratio">${width > height ? '5:4' : '4:5'}</span></div>
-        <p class="profile-hint">${status}</p>
+        <p class="profile-hint">${status}${shadowNote}</p>
         ${notice ? `<p class="notice">${notice}</p>` : ''}
         <div class="preview">${sideLabels.map((side, i) => `<figure>
           <div class="frame"><canvas id="series-frame-${id}-${i}" width="${width}" height="${height}" role="img" aria-label="${label}, ${side}"></canvas></div>
@@ -293,6 +312,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
         pair.crop = fittedCrop(pair);
         forgetExports();
         paintPair(id, pair, true);
+        brandEditor.preview();
         requestExports();
       });
       button(`series-reset-${id}`).addEventListener('click', () => {
@@ -300,11 +320,14 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
         pair.crop = fittedCrop(pair);
         forgetExports();
         paintPair(id, pair, true);
+        brandEditor.preview();
         requestExports();
       });
       paintPair(id, pair, true);
     }
     syncEditing();
+    if (pairs.size) brandEditor.sync();
+    else brandEditor.close();
     requestExports();
     onChange();
   }
@@ -522,7 +545,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
         labels.push(label);
         files.push(await exportPairJpeg(
           pair.before.photo, pair.after.photo, currentTransform(pair), pair.crop,
-          id === 'single' ? 'do-posle.jpg' : `do-posle-${id}.jpg`, label, pair.framing.crop,
+          id === 'single' ? 'do-posle.jpg' : `do-posle-${id}.jpg`, branding.appearance(brandKey(pair), label), pair.framing.crop,
         ));
         if (generation !== exportGeneration) return;
       }
@@ -562,6 +585,12 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     }
   }
 
+  branding.subscribe(() => {
+    if (!pairs.size) return;
+    forgetExports();
+    requestExports(280);
+  });
+
   button('series-plan-switch').addEventListener('click', changePlan);
 
   button('series-edit').addEventListener('click', () => {
@@ -581,6 +610,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   return {
     hasContent,
     hasResults: () => pairs.size > 0,
+    closeBrandEditor: brandEditor.close,
     setPlan(next: CapturePlan) {
       button('series-plan-switch').textContent = planLabels[next];
       if (next === plan) return;

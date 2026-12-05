@@ -8,6 +8,7 @@ export type Detection = {
   face: Rect;
   framing: FaceFraming;
   yaw: number;
+  relit: boolean;
 };
 
 export function acceptableYaw(view: EyeView, yaw: number) {

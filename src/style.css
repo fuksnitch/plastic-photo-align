@@ -202,3 +202,16 @@ input[type=range] { display: block; width: 100%; height: 33px; margin: 0; accent
 .series-pair .frame canvas { aspect-ratio: auto; height: auto; }
 .welcome-mark i { width: 42px; height: 42px; border-radius: 12px; }
 .welcome-mark i::before { inset: 10px 9px; }
+
+.brand-settings { margin: .4rem 0; }
+#pair-branding { grid-column: 1 / -1; }
+.brand-form { display: grid; gap: .6rem; }
+.brand-form label { display: grid; gap: .2rem; font-size: .86rem; font-weight: 650; min-width: 0; }
+.brand-form input:not([type=file]), .brand-form select {
+  width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: .6rem;
+  padding: .45rem .55rem; color: var(--ink); background: #fff; font-size: 1rem;
+}
+.brand-form input[type=file] { width: 100%; min-height: 44px; padding-block: .3rem; }
+.brand-logo { display: flex; align-items: end; flex-wrap: wrap; gap: .45rem; }
+.brand-form button { justify-self: start; }
+.brand-form canvas { display: block; max-width: 100%; width: 100%; height: auto; border-radius: .5rem; }

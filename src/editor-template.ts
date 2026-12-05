@@ -111,6 +111,7 @@ export const template = `
     <button id="export" class="primary">Подготовить JPEG</button>
     <p id="export-status" role="status"></p>
     <div id="downloads" hidden></div>
+    <details id="pair-branding" class="brand-settings"></details>
   </section>
   </div>
 </main>`;

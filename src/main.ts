@@ -2,7 +2,8 @@ import './style.css';
 import { template } from './editor-template.ts';
 import { importPhoto, release } from './import-photo.ts';
 import { paintFrame } from './render.ts';
-import { exportJpegs, type Jpegs } from './export-jpeg.ts';
+import { exportJpegs, paintBrandPreview, type Jpegs } from './export-jpeg.ts';
+import { createBranding, mountBrandEditor } from './branding.ts';
 import {
   adjust, center, centeredFit, clamp, covers, cropAt, distance, identity, initialCrop, map, neutral, solve,
   type Adjustment, type Anchors, type Point, type Rect, type Transform,
@@ -32,6 +33,7 @@ type Slot = {
 };
 const makeSlot = (): Slot => ({ photo: null, anchors: [null, null], active: 0, ticket: 0, loading: false });
 const slots = [makeSlot(), makeSlot()];
+const branding = createBranding();
 const names = ['До', 'После'];
 const labels = {
   eyes: { names: rhinoplastyFrontal.anchors.map(anchor => anchor.label), pins: ['Л', 'П'] },
@@ -148,9 +150,13 @@ function renderPreview() {
   const ready = Boolean(pair && crop);
   el('editor').hidden = el('save').hidden = !ready;
   syncClear();
-  if (!pair || !crop) return;
+  if (!pair || !crop) {
+    brandEditor.close();
+    return;
+  }
 
   const transform = currentTransform(pair);
+  brandEditor.sync();
   const destinations = [canvas('frame-0'), canvas('frame-1')];
   destinations.forEach(target => { if (!target.width) { target.width = 480; target.height = 600; } });
   paintFrame(destinations[0], pair.before, crop);
@@ -292,7 +298,8 @@ async function propose(rev: number) {
       slots.forEach((slot, i) => { slot.anchors = result.anchors[i]; });
       if (anchorTransform(pair)) {
         const method = result.kind === 'eyes' ? 'внешним уголкам глаз' : 'запасным опорам на лбу';
-        finishProposal(`Предложено выравнивание по ${method}. Проверьте пару.`);
+        const light = before?.relit || after?.relit ? ' Для распознавания использована копия с высветленными тенями.' : '';
+        finishProposal(`Предложено выравнивание по ${method}. Проверьте пару.${light}`);
         return;
       }
     }
@@ -581,7 +588,7 @@ button('export').addEventListener('click', async () => {
   el('export-status').textContent = 'Готовим JPEG…';
   renderPreview();
   try {
-    const files = await exportJpegs(pair.before, pair.after, transform, crop);
+    const files = await exportJpegs(pair.before, pair.after, transform, crop, branding.appearance(`${operation}:${view.id}`, ''));
     if (rev !== exportRevision) return;
     showDownloads(files, rev);
     el('export-status').textContent = 'JPEG готовы.';
@@ -610,9 +617,30 @@ function showWelcome() {
   button('start-close').focus();
 }
 
-const series = mountSeries(el('series-workspace'), syncClear, showWelcome);
+const brandEditor = mountBrandEditor(detail('pair-branding'), branding, () => {
+  const pair = photos();
+  const bounds = crop;
+  if (!pair || !bounds) return [];
+  return [{
+    key: `${operation}:${view.id}`,
+    label: view.label,
+    caption: '',
+    preview(canvas, appearance) {
+      paintBrandPreview(canvas, pair.before, pair.after, currentTransform(pair), bounds, appearance);
+    },
+  }];
+});
+branding.subscribe(() => {
+  const pair = photos();
+  if (!pair) return;
+  invalidateExports();
+  button('export').disabled = !crop || !!uncovered(pair, currentTransform(pair), crop).length;
+});
+const series = mountSeries(el('series-workspace'), syncClear, showWelcome, branding);
 function setWorkspace(showSeries: boolean) {
   showingSeries = showSeries;
+  if (showSeries) brandEditor.close();
+  else series.closeBrandEditor();
   el('pair-workspace').hidden = showSeries;
   el('series-workspace').hidden = !showSeries;
   button('mode-pair').setAttribute('aria-pressed', String(!showSeries));

@@ -562,3 +562,137 @@ test('two clearly visible whole faces override an accidental close-up selection'
   await expect(page.getByText('Выравнивание по внешним уголкам глаз', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Скачать JPEG', exact: true })).toBeVisible();
 });
+
+async function shadowedQuarter(page: Page) {
+  const base = (await readFile(fixture('synthetic-quarter.jpg'))).toString('base64');
+  const bytes = await page.evaluate(async base => {
+    const image = new Image();
+    image.src = `data:image/jpeg;base64,${base}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 768;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, 768, 768);
+    for (let y = 0; y < 768; y++) {
+      for (let x = 0; x < 768; x++) {
+        const amount = 0.09 + Math.min(1, Math.max(0, (x - 395) / 170)) * 0.76;
+        const i = (y * 768 + x) * 4;
+        for (let k = 0; k < 3; k++) pixels.data[i + k] *= amount;
+      }
+    }
+    ctx.putImageData(pixels, 0, 0);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }, base);
+  return { name: 'synthetic-shadow-quarter.png', mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64') };
+}
+
+test('shadow analysis recovers a left quarter view without relighting the JPEG', async ({ page }) => {
+  test.setTimeout(70_000);
+  await page.goto('/?mode=pair');
+  await page.getByLabel('Ракурс', { exact: true }).selectOption('quarter-left');
+  await page.locator('#photo-0').setInputFiles(fixture('synthetic-quarter.jpg'));
+  const shadow = await shadowedQuarter(page);
+  await page.locator('#photo-1').setInputFiles(shadow);
+  await expect(page.locator('#auto-status')).toContainText('Предложено выравнивание', { timeout: 24_000 });
+  await expect(page.locator('#auto-status')).toContainText('копия с высветленными тенями');
+  await page.getByRole('button', { name: 'Подготовить JPEG' }).tap();
+  await assertJpegMatchesCrop(page, 1, 'posle.jpg');
+  const luminanceRatio = await page.evaluate(() => {
+    const mean = (index: number) => {
+      const frame = document.querySelector<HTMLCanvasElement>(`#frame-${index}`)!;
+      const pixels = frame.getContext('2d')!.getImageData(70, 170, 100, 150).data;
+      let green = 0;
+      for (let i = 1; i < pixels.length; i += 4) green += pixels[i];
+      return green / (pixels.length / 4);
+    };
+    return mean(1) / mean(0);
+  });
+  expect(luminanceRatio).toBeLessThan(0.4);
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Общий план' }).tap();
+  const quarter = fixture('synthetic-quarter.jpg');
+  const right = await changedPortrait(page, quarter, true, false);
+  const left = await changedPortrait(page, quarter, false, false);
+  const front = await changedPortrait(page, synthetic, false, false);
+  await page.locator('#series-input-0').setInputFiles([front, left, right]);
+  await page.locator('#series-input-1').setInputFiles([right, front, shadow]);
+  await expect(page.locator('.series-pair')).toHaveCount(3, { timeout: 28_000 });
+  const leftPair = page.locator('.series-pair').filter({ has: page.getByRole('heading', { name: 'Левый полупрофиль' }) });
+  await expect(leftPair).toContainText('тени высветлены только для распознавания');
+  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+});
+
+async function syntheticLogo(page: Page) {
+  const bytes = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#29d657';
+    ctx.fillRect(16, 16, 96, 96);
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  return { name: 'synthetic-clinic-logo.png', mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64') };
+}
+
+test('branding changes series labels, one caption, footer text and a removable watermark', async ({ page }) => {
+  test.setTimeout(55_000);
+  await page.addInitScript(() => {
+    const state = window as unknown as { exportedText: string[] };
+    state.exportedText = [];
+    const draw = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, width) {
+      if (this.canvas.width > 1000) state.exportedText.push(text);
+      if (width === undefined) draw.call(this, text, x, y);
+      else draw.call(this, text, x, y, width);
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Общий план' }).tap();
+  const files = await Promise.all(['frontal', 'quarter-left', 'quarter-right'].map(id => markerPhoto(page, false, false, false, id)));
+  await page.locator('#series-input-0').setInputFiles(files);
+  await page.locator('#series-input-1').setInputFiles(files);
+  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  const link = page.locator('[download="do-posle-frontal.jpg"]');
+  async function watermarkPixel() {
+    return link.evaluate(async (anchor: HTMLAnchorElement) => {
+      const img = new Image();
+      img.src = anchor.href;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(img, 0, 0);
+      return { green: context.getImageData(1830, 1098, 1, 1).data[1], height: img.height };
+    });
+  }
+  const unbranded = await watermarkPixel();
+
+  const panel = page.locator('#series-branding');
+  await panel.getByText('Подписи и логотип', { exact: true }).tap();
+  await panel.getByLabel('Подпись слева').fill('До коррекции');
+  await panel.getByLabel('Подпись справа').fill('После коррекции');
+  await panel.getByLabel('Оформляемая пара').selectOption('rhinoplasty:quarter-left');
+  await panel.getByLabel('Название на JPEG').fill('Контроль через неделю');
+  await panel.getByLabel('Дополнительный текст или адрес сайта').fill('clinic.example / @doctor');
+  await panel.getByLabel('Логотип PNG или JPEG').setInputFiles(await syntheticLogo(page));
+  await expect(panel.getByRole('img', { name: 'Предпросмотр JPEG с подписями и логотипом' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Убрать логотип' })).toBeVisible();
+  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+
+  const branded = await watermarkPixel();
+  expect(branded.height).toBeGreaterThan(unbranded.height);
+  expect(branded.green).toBeGreaterThan(unbranded.green + 20);
+  const texts = await page.evaluate(() => (window as unknown as { exportedText: string[] }).exportedText);
+  expect(texts.slice(-12)).toEqual([
+    'До коррекции', 'После коррекции', 'Анфас', 'clinic.example / @doctor',
+    'До коррекции', 'После коррекции', 'Контроль через неделю', 'clinic.example / @doctor',
+    'До коррекции', 'После коррекции', 'Правый полупрофиль', 'clinic.example / @doctor',
+  ]);
+
+  await panel.getByRole('button', { name: 'Убрать логотип' }).tap();
+  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  expect(Math.abs((await watermarkPixel()).green - unbranded.green)).toBeLessThan(4);
+});
