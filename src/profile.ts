@@ -32,7 +32,7 @@ const bodyViews = [
 export const operations = {
   rhinoplasty: {
     label: 'Ринопластика',
-    views: [...faceViews, { id: 'basal', label: 'Базальный вид' }],
+    views: [...faceViews, { id: 'basal', label: 'Базальный вид снизу' }, { id: 'superior', label: 'Сверху со стороны головы' }],
     anchorHint: 'Выбирайте устойчивые ориентиры вне области носа. Включите в обрезку нужную часть лица.',
   },
   smas: {

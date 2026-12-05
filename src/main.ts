@@ -12,6 +12,7 @@ import {
   type AnchorMode, type Operation, type View,
 } from './profile.ts';
 import { mountSeries } from './series-editor.ts';
+import { matchFace } from './face-alignment.ts';
 import type { Detection } from './auto-landmarks.ts';
 
 document.querySelector('#app')!.innerHTML = template;
@@ -34,6 +35,7 @@ const slots = [makeSlot(), makeSlot()];
 const names = ['До', 'После'];
 const labels = {
   eyes: { names: rhinoplastyFrontal.anchors.map(anchor => anchor.label), pins: ['Л', 'П'] },
+  forehead: { names: ['Опора на лбу слева', 'Опора на лбу справа'], pins: ['Л', 'П'] },
   markers: { names: ['Центр метки A', 'Центр метки B'], pins: ['A', 'B'] },
   points: { names: ['Точка A', 'Точка B'], pins: ['A', 'B'] },
 };
@@ -62,7 +64,7 @@ function photos() {
 function anchorTransform(pair: NonNullable<ReturnType<typeof photos>>) {
   const { before, after } = pair;
   const solved = solve(slots[0].anchors, slots[1].anchors, before, after, rhinoplastyFrontal.minAnchorDistance,
-    anchorKind === 'eyes' ? 'left-to-right' : 'labeled');
+    anchorKind === 'eyes' || anchorKind === 'forehead' ? 'left-to-right' : 'labeled');
   return solved && plausibleScale(pair, solved) ? solved : null;
 }
 
@@ -219,6 +221,7 @@ function autoStatus(text: string) {
 
 function showAnchorHelp() {
   const hint = anchorKind === 'eyes' ? 'Укажите внешние уголки глаз слева и справа на каждом фото.' :
+    anchorKind === 'forehead' ? 'Проверьте запасные опоры на верхнем контуре лица.' :
     anchorKind === 'markers' ? 'Укажите центры тех же меток A и B на каждом фото.' :
       'Укажите две соответствующие точки A и B на каждом фото.';
   el('points-hint').textContent = `${hint} ${operations[operation].anchorHint} Точку можно перетащить или подвинуть стрелками.`;
@@ -243,7 +246,7 @@ async function propose(rev: number) {
   }
   const eligibleEyeView = anchorMode === 'auto' ? eyeView(operation, view) : null;
   waitingForModel = true;
-  autoStatus(eligibleEyeView ? 'Ищем метки или внешние уголки глаз…' : 'Ищем метки A и B…');
+  autoStatus(eligibleEyeView ? 'Ищем метки или опоры на верхней части лица…' : 'Ищем метки A и B…');
   const current = () => rev === revision && waitingForModel;
   // Let the browser paint the status before either detector runs synchronously.
   const nextFrame = () => new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -270,7 +273,7 @@ async function propose(rev: number) {
     return;
   }
 
-  autoStatus('Ищем внешние уголки глаз… Можно сразу подогнать кадры вручную.');
+  autoStatus('Ищем уголки глаз и запасные опоры на лбу…');
   try {
     const { getDetector, closeDetector } = await import('./auto-landmarks.ts');
     if (!current()) return;
@@ -283,10 +286,13 @@ async function propose(rev: number) {
     ];
     const [before, after] = findings;
     faceBounds = [before?.face ?? null, after?.face ?? null];
-    if (before && after && Math.abs(before.yaw - after.yaw) <= 12) {
-      slots.forEach((slot, i) => { slot.anchors = findings[i]!.anchors; });
+    const result = matchFace(before, after, pair.before, pair.after, eligibleEyeView);
+    if (result && plausibleScale(pair, result.transform)) {
+      anchorKind = result.kind;
+      slots.forEach((slot, i) => { slot.anchors = result.anchors[i]; });
       if (anchorTransform(pair)) {
-        finishProposal('Предложено выравнивание по внешним уголкам глаз. Проверьте пару.');
+        const method = result.kind === 'eyes' ? 'внешним уголкам глаз' : 'запасным опорам на лбу';
+        finishProposal(`Предложено выравнивание по ${method}. Проверьте пару.`);
         return;
       }
     }
@@ -450,7 +456,7 @@ function syncScenario(restart: boolean) {
   const modeHint = anchorMode === 'manual'
     ? 'Укажите соответствующие точки или подгоните фото вручную.'
     : anchorMode === 'auto' && eyeView(operation, view)
-      ? 'Автоопоры по меткам или видимым уголкам глаз.'
+      ? 'Автоопоры по меткам, уголкам глаз или верхнему контуру лица.'
       : 'Автоопоры по меткам A/B. Без меток доступны ручные точки.';
   el('profile-hint').textContent = `${modeHint} Стороны ракурса указаны со стороны пациента.`;
   el('view-notice').textContent = (operation === 'rhinoplasty' || operation === 'smas'
@@ -589,18 +595,34 @@ button('export').addEventListener('click', async () => {
   }
 });
 
+let showingSeries = true;
+
 function syncClear() {
+  el('workspace-tabs').hidden = showingSeries && !series.hasResults();
   button('clear').disabled = !series.hasContent() && !slots.some(slot => slot.photo || slot.loading) &&
     !slots.some((_, i) => el(`import-message-${i}`).textContent);
 }
 
 const series = mountSeries(el('series-workspace'), syncClear);
 function setWorkspace(showSeries: boolean) {
+  showingSeries = showSeries;
   el('pair-workspace').hidden = showSeries;
   el('series-workspace').hidden = !showSeries;
   button('mode-pair').setAttribute('aria-pressed', String(!showSeries));
   button('mode-series').setAttribute('aria-pressed', String(showSeries));
+  syncClear();
 }
+
+function openWorkspace(showSeries: boolean) {
+  el('welcome').hidden = true;
+  el('app-top').hidden = false;
+  el('app-workspace').hidden = false;
+  setWorkspace(showSeries);
+  if (showSeries) el('series-title').focus();
+}
+
+button('start-comparison').addEventListener('click', () => openWorkspace(true));
+if (new URLSearchParams(location.search).get('mode') === 'pair') openWorkspace(false);
 
 button('mode-pair').addEventListener('click', () => setWorkspace(false));
 button('mode-series').addEventListener('click', () => setWorkspace(true));

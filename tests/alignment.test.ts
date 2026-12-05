@@ -56,3 +56,19 @@ test('labeled anchors support vertical placement and reject swapped corresponden
   }
   assert.equal(solve(moved, [anchors[1], anchors[0]], size, size, minimum, 'labeled'), null);
 });
+
+test('upper-face fitting recovers a known similarity and rejects inconsistent forehead geometry', async () => {
+  const { fitForehead } = await import('../src/face-alignment.ts');
+  const source = [{ x: 120, y: 170 }, { x: 160, y: 140 }, { x: 210, y: 130 },
+    { x: 260, y: 140 }, { x: 300, y: 170 }];
+  const transform = { a: 1.05, b: -0.07, tx: 28, ty: 15 };
+  const target = source.map(p => map(transform, p));
+  const result = fitForehead(target, source);
+  assert.ok(result);
+  for (const key of ['a', 'b', 'tx', 'ty'] as const) {
+    assert.ok(Math.abs(result[key] - transform[key]) < 1e-9, key);
+  }
+  target[2].y += 60;
+  assert.equal(fitForehead(target, source), null);
+  assert.equal(fitForehead([...source].reverse(), source), null);
+});

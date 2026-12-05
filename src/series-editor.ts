@@ -1,10 +1,11 @@
-import { adjust, center, centeredFit, covers, cropAt, identity, initialCrop, neutral, solve,
+import { adjust, center, centeredFit, covers, cropAt, identity, initialCrop, neutral,
   type Adjustment, type Rect, type Transform } from './alignment.ts';
 import { exportPairJpeg } from './export-jpeg.ts';
 import { importPhoto, release } from './import-photo.ts';
-import { comparisonCrop, operations, rhinoplastyFrontal, type Operation } from './profile.ts';
+import { comparisonCrop, eyeView, operations, rhinoplastyFrontal, type Operation } from './profile.ts';
 import { paintFrame } from './render.ts';
-import { seriesViewFromYaw, seriesViewLabel, seriesViews, uniqueSeriesViews, type SeriesView } from './series.ts';
+import { seriesViewFromYaw, seriesViewLabel, seriesViews, uniqueSeriesViews, viewsForOperation, type SeriesView } from './series.ts';
+import { matchFace } from './face-alignment.ts';
 import type { Detection } from './auto-landmarks.ts';
 import type { MarkerPair } from './auto-markers.ts';
 
@@ -18,11 +19,13 @@ type Shot = {
   marker: MarkerPair | null;
   face: Detection | null;
 };
+type ResultKey = SeriesView | 'single';
 type SeriesPair = {
+  view: SeriesView | null;
   before: Shot;
   after: Shot;
   base: Transform;
-  source: 'markers' | 'eyes' | 'centered';
+  source: 'markers' | 'eyes' | 'forehead' | 'centered';
   adjustment: Adjustment;
   crop: Rect;
 };
@@ -39,27 +42,27 @@ const sliderSpecs = [
 
 const markup = `
 <section class="card" aria-labelledby="series-title">
-  <h2 id="series-title">Серия из трёх ракурсов</h2>
-  <p class="profile-hint">Загрузите по три фото «До» и «После»: спереди, слева и справа под 45°. Порядок файлов свободный.</p>
-  <label class="series-operation" for="series-operation">Операция для серии
+  <h2 id="series-title" tabindex="-1">Загрузите фото</h2>
+  <p class="profile-hint">Выберите одинаковое количество снимков «До» и «После». Порядок файлов свободный.</p>
+  <label class="series-operation" for="series-operation" id="series-operation-control" hidden>Операция для серии
     <select id="series-operation" aria-label="Операция для серии">${Object.entries(operations).map(([id, op]) => `<option value="${id}">${op.label}</option>`).join('')}</select>
   </label>
   <div class="two slots">
     ${sideLabels.map((label, index) => `<div>
       <label class="slot" for="series-input-${index}">
         <span class="slot-empty" aria-hidden="true"><i>+</i></span>
-        <span class="slot-label"><strong>${label}</strong><span id="series-action-${index}">Выбрать 3 фото</span></span>
-        <input class="sr-only" id="series-input-${index}" aria-label="Три фото «${label}»" type="file" multiple
+        <span class="slot-label"><strong>${label}</strong><span id="series-action-${index}">Выбрать фото</span></span>
+        <input class="sr-only" id="series-input-${index}" aria-label="Фото для сравнения «${label}»" type="file" multiple
           accept="image/jpeg,image/png,image/heic,image/heif,.jpg,.jpeg,.png,.heic,.heif">
       </label>
       <p class="field-error" id="series-error-${index}" role="status"></p>
     </div>`).join('')}
   </div>
   <p class="privacy"><span aria-hidden="true">✓</span> Все шесть фото обрабатываются в браузере.</p>
-  <details class="marker-help"><summary>Метки для трёх ракурсов</summary>
+  <details class="marker-help" id="series-marker-help" hidden><summary>Метки для ракурсов</summary>
     <p>Снимайте каждый ракурс с его листом. Центры A и B должны соответствовать тем же ориентирам вне области операции на фото до и после. Для груди и живота эти метки позволяют автоматически разобрать серию. Старые общие метки помогают выровнять уже выбранную пару.</p>
     <div class="series-sheets">${seriesViews.map(id =>
-      `<a href="${import.meta.env.BASE_URL}markers/series-${id}.png" download>Метки · ${seriesViewLabel('abdomen', id)}</a>`).join('')}</div>
+      `<a id="series-sheet-${id}" href="${import.meta.env.BASE_URL}markers/series-${id}.png" download>Метки · ${seriesViewLabel('rhinoplasty', id)}</a>`).join('')}</div>
   </details>
   <p id="series-status" class="status" role="status" hidden></p>
   <details id="series-classification" hidden>
@@ -69,7 +72,7 @@ const markup = `
 </section>
 <section class="card" id="series-results" aria-labelledby="series-review-title" hidden>
   <div class="section-head series-result-head">
-    <h2 id="series-review-title">Результат серии</h2>
+    <h2 id="series-review-title">Результат</h2>
     <button id="series-edit" class="quiet" aria-pressed="false">Исправить результат</button>
   </div>
   <p id="series-export-status" class="profile-hint" role="status"></p>
@@ -88,18 +91,21 @@ function hasCoverage(pair: SeriesPair) {
 
 function fittedCrop(pair: SeriesPair) {
   return initialCrop(pair.before.photo, pair.after.photo, currentTransform(pair), comparisonCrop.aspect,
-    pair.source === 'eyes' ? pair.before.face?.face ?? null : null, comparisonCrop.facePadding);
+    pair.source === 'eyes' || pair.source === 'forehead' ? pair.before.face?.face ?? null : null, comparisonCrop.facePadding);
 }
 
-function makePair(before: Shot, after: Shot, operation: Operation, view: SeriesView, markerTransform?: Transform): SeriesPair {
+function makePair(before: Shot, after: Shot, operation: Operation, view: SeriesView | null, markerTransform?: Transform): SeriesPair {
   const scaleBase = centeredFit(before.photo, after.photo);
   let transform = markerTransform;
   let source: SeriesPair['source'] = 'markers';
-  if (!transform && operation === 'rhinoplasty' && before.face && after.face &&
-    seriesViewFromYaw(before.face.yaw) === view && seriesViewFromYaw(after.face.yaw) === view &&
-    Math.abs(before.face.yaw - after.face.yaw) <= 12) {
-    source = 'eyes';
-    transform = solve(before.face.anchors, after.face.anchors, before.photo, after.photo, rhinoplastyFrontal.minAnchorDistance) ?? undefined;
+  const descriptor = operations[operation].views.find(option => option.id === view);
+  const supported = descriptor && eyeView(operation, descriptor);
+  if (!transform && supported) {
+    const fit = matchFace(before.face, after.face, before.photo, after.photo, supported);
+    if (fit) {
+      source = fit.kind;
+      transform = fit.transform;
+    }
   }
   if (transform) {
     const ratio = Math.hypot(transform.a, transform.b) / scaleBase.a;
@@ -107,7 +113,7 @@ function makePair(before: Shot, after: Shot, operation: Operation, view: SeriesV
   }
   const base = transform ?? scaleBase;
   const pair: SeriesPair = {
-    before, after, base, source: transform ? source : 'centered',
+    before, after, view, base, source: transform ? source : 'centered',
     adjustment: { ...neutral }, crop: cropAt({ x: 0, y: 0 }, 1, comparisonCrop.aspect),
   };
   pair.crop = fittedCrop(pair);
@@ -121,7 +127,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
   const button = (id: string) => el<HTMLButtonElement>(id);
   const operationField = el<HTMLSelectElement>('series-operation');
   const shots: [Shot[], Shot[]] = [[], []];
-  const pairs = new Map<SeriesView, SeriesPair>();
+  const pairs = new Map<ResultKey, SeriesPair>();
   const loading = [false, false];
   const tickets = [0, 0];
   let operation: Operation = 'rhinoplasty';
@@ -133,6 +139,13 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
   let urls: string[] = [];
   let closeModel: (() => void) | null = null;
   let markers: typeof import('./auto-markers.ts') | null = null;
+  const views = () => viewsForOperation(operation);
+  const single = () => shots.every(group => group.length === 1);
+  const singleConflict = () => Boolean(single() && shots[0][0].angle && shots[1][0].angle && shots[0][0].angle !== shots[1][0].angle);
+  const count = () => shots[0].length === shots[1].length ? shots[0].length : 0;
+  const bothGroups = () => shots.every(group => group.length > 0);
+  const ready = () => count() > 0 && pairs.size === count() && [...pairs.values()].every(hasCoverage);
+  const pairLabel = (pair: SeriesPair) => pair.view ? seriesViewLabel(operation, pair.view) : 'Один ракурс';
 
   function forgetExports() {
     exportGeneration++;
@@ -146,9 +159,9 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
   }
 
   function syncEditing() {
-    const unresolved = shots.some(group => group.some(shot => !shot.angle));
+    const unresolved = single() ? singleConflict() : shots.some(group => group.length > 1 && group.some(shot => !shot.angle));
     const classification = el<HTMLDetailsElement>('series-classification');
-    const showAngles = shots.some(group => group.length) && (editing || unresolved);
+    const showAngles = bothGroups() && (editing || unresolved);
     classification.hidden = !showAngles;
     classification.open = showAngles;
     const toggle = button('series-edit');
@@ -166,8 +179,9 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
       status.textContent = 'Обрабатываем фотографии…';
       return;
     }
-    if (pairs.size !== seriesViews.length) {
-      status.textContent = `Собрано ${pairs.size} из трёх пар. Уточните оставшиеся ракурсы.`;
+    if (pairs.size !== count() || !count()) {
+      status.textContent = !count() ? 'Для полного набора выберите одинаковое количество снимков «До» и «После».' :
+        `Собрано пар: ${pairs.size} из ${count()}. Уточните оставшиеся ракурсы.`;
       return;
     }
     const currentPairs = [...pairs.values()];
@@ -181,7 +195,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
       return;
     }
 
-    status.textContent = 'Готовим три JPEG…';
+    status.textContent = 'Готовим JPEG…';
     if (exporting || pendingExport !== null) return;
     pendingExport = setTimeout(() => {
       pendingExport = null;
@@ -189,7 +203,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     }, 0);
   }
 
-  function paintPair(id: SeriesView, pair: SeriesPair, updateControls: boolean) {
+  function paintPair(id: ResultKey, pair: SeriesPair, updateControls: boolean) {
     paintFrame(el<HTMLCanvasElement>(`series-frame-${id}-0`), pair.before.photo, pair.crop);
     paintFrame(el<HTMLCanvasElement>(`series-frame-${id}-1`), pair.after.photo, pair.crop, currentTransform(pair));
     el(`series-coverage-${id}`).hidden = hasCoverage(pair);
@@ -203,7 +217,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     sliderSpecs.forEach(([key], i) => { field(`series-${id}-${key}`).value = String(values[i]); });
   }
 
-  function updatePair(id: SeriesView, pair: SeriesPair, key: typeof sliderSpecs[number][0], next: number) {
+  function updatePair(id: ResultKey, pair: SeriesPair, key: typeof sliderSpecs[number][0], next: number) {
     const { width, height } = pair.before.photo;
     switch (key) {
       case 'shift-x': pair.adjustment.x = next / 100 * width; break;
@@ -230,11 +244,11 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     const area = el('series-pairs');
     el('series-results').hidden = !pairs.size;
     area.querySelectorAll('canvas').forEach(release);
-    area.innerHTML = seriesViews.filter(id => pairs.has(id)).map(id => {
-      const pair = pairs.get(id)!;
-      const label = seriesViewLabel(operation, id);
+    area.innerHTML = [...pairs].map(([id, pair]) => {
+      const label = pairLabel(pair);
       const status = pair.source === 'markers' ? 'Выравнивание по меткам A/B' :
-        pair.source === 'eyes' ? 'Выравнивание по внешним уголкам глаз' : 'Кадры отцентрированы. Точные опоры не найдены.';
+        pair.source === 'eyes' ? 'Выравнивание по внешним уголкам глаз' :
+        pair.source === 'forehead' ? 'Выравнивание по запасным опорам на лбу' : 'Кадры отцентрированы. Точные опоры не найдены.';
       return `<article class="series-pair">
         <h3>${label}</h3><p class="profile-hint">${status}</p>
         <div class="preview">${sideLabels.map((side, i) => `<figure>
@@ -272,17 +286,31 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     }
     syncEditing();
     requestExports();
+    onChange();
   }
 
   function updatePairs() {
-    for (const id of seriesViews) {
-      const before = shots[0].find(shot => shot.angle === id);
-      const after = shots[1].find(shot => shot.angle === id);
-      const current = pairs.get(id);
-      if (!before || !after) pairs.delete(id);
-      else if (current?.before !== before || current.after !== after) {
+    const candidates = new Map<ResultKey, { before: Shot; after: Shot; view: SeriesView | null }>();
+    if (single() && !singleConflict()) {
+      const [before] = shots[0];
+      const [after] = shots[1];
+      candidates.set('single', { before, after, view: before.angle === after.angle ? before.angle : null });
+    } else if (!single()) {
+      for (const view of views()) {
+        const before = shots[0].find(shot => shot.angle === view);
+        const after = shots[1].find(shot => shot.angle === view);
+        if (before && after) candidates.set(view, { before, after, view });
+      }
+    }
+    const previous = new Map(pairs);
+    pairs.clear();
+    for (const [id, { before, after, view }] of candidates) {
+      const current = previous.get(id);
+      if (current?.before === before && current.after === after && current.view === view) {
+        pairs.set(id, current);
+      } else {
         const marker = markers?.matchMarkers(before.marker, after.marker, before.photo, after.photo, rhinoplastyFrontal.minAnchorDistance);
-        pairs.set(id, makePair(before, after, operation, id, marker?.transform));
+        pairs.set(id, makePair(before, after, operation, view, marker?.transform));
       }
     }
     forgetExports();
@@ -293,13 +321,20 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     const ready = shots.some(group => group.length);
     const busy = loading.some(Boolean);
     operationField.disabled = busy;
+    el('series-operation-control').hidden = !ready;
+    el('series-marker-help').hidden = !ready;
+    for (const id of seriesViews) {
+      const sheet = el(`series-sheet-${id}`);
+      sheet.hidden = !views().includes(id);
+      if (!sheet.hidden) sheet.textContent = `Метки · ${seriesViewLabel(operation, id)}`;
+    }
     const block = el('series-shots');
-    const unresolved = shots.some(group => group.some(shot => !shot.angle));
+    const unresolved = single() ? singleConflict() : shots.some(group => group.length > 1 && group.some(shot => !shot.angle));
     block.querySelectorAll('canvas').forEach(release);
     block.replaceChildren();
     for (let group = 0; group < shots.length; group++) {
       const list = shots[group];
-      el(`series-action-${group}`).textContent = loading[group] ? 'Открываем фото…' : list.length ? 'Заменить 3 фото' : 'Выбрать 3 фото';
+      el(`series-action-${group}`).textContent = loading[group] ? 'Открываем фото…' : list.length ? 'Заменить фото' : 'Выбрать фото';
       const pane = document.createElement('section');
       const heading = document.createElement('h3');
       heading.textContent = sideLabels[group];
@@ -319,11 +354,11 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
         ctx.drawImage(shot.photo, (120 - w) / 2, (100 - h) / 2, w, h);
         const picker = document.createElement('select');
         picker.setAttribute('aria-label', `Ракурс фото ${index + 1}, ${sideLabels[group]}`);
-        picker.append(new Option('Указать ракурс', ''), ...seriesViews.map(id => new Option(seriesViewLabel(operation, id), id)));
+        picker.append(new Option('Указать ракурс', ''), ...views().map(id => new Option(seriesViewLabel(operation, id), id)));
         picker.value = shot.angle ?? '';
         picker.disabled = busy;
         picker.addEventListener('change', () => {
-          const selected = seriesViews.find(id => id === picker.value) ?? null;
+          const selected = views().find(id => id === picker.value) ?? null;
           const previous = list.find(entry => entry !== shot && entry.angle === selected);
           if (selected && previous) previous.angle = shot.angle;
           shot.angle = selected;
@@ -336,10 +371,10 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
       block.append(pane);
     }
     const status = el('series-status');
-    status.hidden = !busy && !ready;
     status.textContent = busy ? 'Распознаём ракурсы…' :
-      unresolved ? 'Укажите ракурс для кадров, которые не удалось разбить на пары.' :
-        shots.every(group => group.length === 3) ? '' : 'Добавьте оставшиеся три фото.';
+      ready && !bothGroups() ? 'Добавьте фотографии во вторую группу.' :
+        unresolved ? 'Укажите ракурс для кадров, которые не удалось разбить на пары.' :
+          ready && !count() ? 'Выберите одинаковое количество снимков в обеих группах.' : '';
     status.hidden = !status.textContent;
     syncEditing();
     requestExports();
@@ -357,6 +392,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
       shot.face = null;
       try { shot.marker = markers?.readMarkerPair(shot.photo) ?? null; } catch { /* Leave manual selection available. */ }
       let guess = shot.marker?.view ?? null;
+      if (guess && !views().includes(guess)) guess = null;
       if (!guess && (operation === 'rhinoplasty' || operation === 'smas')) {
         try {
           if (!observer) {
@@ -377,8 +413,8 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
 
   async function load(group: number, files: File[]) {
     const error = el(`series-error-${group}`);
-    if (files.length !== 3) {
-      error.textContent = `Выберите ровно три фото «${sideLabels[group]}».`;
+    if (files.length > views().length) {
+      error.textContent = `Для этой операции выберите до ${views().length} фото в каждой группе, по одному на ракурс.`;
       onChange();
       return;
     }
@@ -391,8 +427,10 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     render();
     let used = false;
     try {
+      // Keep the pixel budget per group close to three full-sized working canvases on mobile.
+      const maxEdge = Math.floor(seriesMaxEdge * Math.min(1, Math.sqrt(3 / files.length)));
       for (const file of files) {
-        const photo = await importPhoto(file, seriesMaxEdge);
+        const photo = await importPhoto(file, maxEdge);
         next.push({ photo, angle: null, marker: null, face: null });
         if (!current()) return;
       }
@@ -448,35 +486,40 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     urls.push(url);
     anchor.href = url;
     anchor.textContent = label;
-    if (name.endsWith('.zip')) anchor.className = 'primary series-archive';
+    if (name.endsWith('.zip') || pairs.size === 1) anchor.className = 'primary series-archive';
     el('series-downloads').append(anchor);
   }
 
   async function prepareExports() {
-    if (editing || loading.some(Boolean) || pairs.size !== seriesViews.length ||
-      [...pairs.values()].some(pair => !hasCoverage(pair))) return;
+    if (editing || loading.some(Boolean) || !ready()) return;
     exporting = true;
     const generation = exportGeneration;
     try {
       const files: File[] = [];
-      for (const id of seriesViews) {
-        const pair = pairs.get(id)!;
+      const labels: string[] = [];
+      for (const [id, pair] of pairs) {
+        const label = pairLabel(pair);
+        labels.push(label);
         files.push(await exportPairJpeg(
-          pair.before.photo, pair.after.photo, currentTransform(pair), pair.crop, `do-posle-${id}.jpg`, seriesViewLabel(operation, id),
+          pair.before.photo, pair.after.photo, currentTransform(pair), pair.crop,
+          id === 'single' ? 'do-posle.jpg' : `do-posle-${id}.jpg`, label,
         ));
         if (generation !== exportGeneration) return;
       }
-      const { zipSync } = await import('fflate');
-      const entries: Record<string, Uint8Array> = {};
-      for (const file of files) entries[file.name] = new Uint8Array(await file.arrayBuffer());
-      if (generation !== exportGeneration) return;
-      const archive = zipSync(entries, { level: 0 });
-      link(new Blob([new Uint8Array(archive)], { type: 'application/zip' }), 'Скачать три JPEG одним ZIP', 'do-posle-seriya.zip');
-      files.forEach((file, i) => link(file, `Скачать · ${seriesViewLabel(operation, seriesViews[i])}`, file.name));
+      if (files.length > 1) {
+        const { zipSync } = await import('fflate');
+        const entries: Record<string, Uint8Array> = {};
+        for (const file of files) entries[file.name] = new Uint8Array(await file.arrayBuffer());
+        if (generation !== exportGeneration) return;
+        const archive = zipSync(entries, { level: 0 });
+        const zipLabel = files.length === 3 ? 'Скачать три JPEG одним ZIP' : 'Скачать все JPEG одним ZIP';
+        link(new Blob([new Uint8Array(archive)], { type: 'application/zip' }), zipLabel, 'do-posle-seriya.zip');
+      }
+      files.forEach((file, i) => link(file, files.length === 1 ? 'Скачать JPEG' : `Скачать · ${labels[i]}`, file.name));
       const data: ShareData = { files };
       if (navigator.canShare?.(data)) {
         const share = document.createElement('button');
-        share.textContent = 'Поделиться тремя JPEG';
+        share.textContent = 'Поделиться JPEG';
         share.addEventListener('click', () => {
           void navigator.share(data).catch(error => {
             if (generation === exportGeneration && error.name !== 'AbortError') {
@@ -486,7 +529,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
         });
         el('series-downloads').append(share);
       }
-      el('series-export-status').textContent = 'Три JPEG готовы. Проверьте пары перед сохранением.';
+      el('series-export-status').textContent = files.length === 1 ? 'Сравнение готово.' : `Готово JPEG: ${files.length}.`;
     } catch {
       if (generation === exportGeneration) {
         exportFailed = true;
@@ -515,6 +558,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     sideLabels.some((_, group) => el(`series-error-${group}`).textContent);
   return {
     hasContent,
+    hasResults: () => pairs.size > 0,
     clear() {
       editing = false;
       closeModel?.();

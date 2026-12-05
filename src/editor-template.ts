@@ -7,13 +7,18 @@ function slider(id: string, label: string, min: number, max: number, step: numbe
 }
 
 export const template = `
-<header class="top"><div class="bar"><a class="brand" href="./"><i aria-hidden="true"></i> Фото до/после</a>
+<main id="welcome" class="welcome">
+  <section class="card welcome-card" aria-labelledby="welcome-title">
+    <span class="brand welcome-mark" aria-hidden="true"><i></i></span>
+    <h1 id="welcome-title">Фото до/после</h1>
+    <button id="start-comparison" class="primary">Сформировать до/после</button>
+  </section>
+</main>
+<header id="app-top" class="top" hidden><div class="bar"><a class="brand" href="./"><i aria-hidden="true"></i> Фото до/после</a>
   <button id="clear" class="quiet" disabled>Очистить</button></div></header>
-<main>
-  <section class="intro"><h1>Фото до/после</h1>
-  <p>Соберите сопоставимые снимки до и после.</p></section>
-  <div class="segmented workspace-tabs" role="group" aria-label="Режим работы">
-    <button id="mode-series" aria-pressed="true">Серия из 6 фото</button>
+<main id="app-workspace" hidden>
+  <div id="workspace-tabs" class="segmented workspace-tabs" role="group" aria-label="Режим работы" hidden>
+    <button id="mode-series" aria-pressed="true">Сравнение</button>
     <button id="mode-pair" aria-pressed="false">Одна пара</button>
   </div>
   <div id="series-workspace"></div>

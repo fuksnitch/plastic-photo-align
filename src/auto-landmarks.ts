@@ -1,8 +1,10 @@
 import { FaceLandmarker, FilesetResolver, type NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { distance, validAnchors, type Anchors, type Point, type Rect } from './alignment.ts';
 import { rhinoplastyFrontal as profile, type EyeView } from './profile.ts';
+import { acceptableYaw, type Detection } from './face-alignment.ts';
 
-export type Detection = { anchors: Anchors; face: Rect; yaw: number };
+export type { Detection } from './face-alignment.ts';
+const foreheadIndices = [54, 103, 109, 10, 338, 332, 284];
 
 const assets = `${import.meta.env.BASE_URL}mediapipe/`;
 let model: Promise<FaceLandmarker> | null = null;
@@ -26,13 +28,11 @@ function loadModel() {
   return loading;
 }
 
-function eyeHasDetail(context: CanvasRenderingContext2D, upper: Point, lower: Point, eyeWidth: number) {
-  const x = (upper.x + lower.x) / 2;
-  const y = (upper.y + lower.y) / 2;
-  const left = Math.max(0, Math.floor(x - eyeWidth * 0.22));
-  const top = Math.max(0, Math.floor(y - eyeWidth * 0.14));
-  const right = Math.min(context.canvas.width, Math.ceil(x + eyeWidth * 0.22));
-  const bottom = Math.min(context.canvas.height, Math.ceil(y + eyeWidth * 0.14));
+function hasDetail(context: CanvasRenderingContext2D, point: Point, radiusX: number, radiusY: number, minimum: number) {
+  const left = Math.max(0, Math.floor(point.x - radiusX));
+  const top = Math.max(0, Math.floor(point.y - radiusY));
+  const right = Math.min(context.canvas.width, Math.ceil(point.x + radiusX));
+  const bottom = Math.min(context.canvas.height, Math.ceil(point.y + radiusY));
   if (right <= left || bottom <= top) return false;
   const data = context.getImageData(left, top, right - left, bottom - top).data;
   const luminance = new Uint32Array(256);
@@ -45,7 +45,7 @@ function eyeHasDetail(context: CanvasRenderingContext2D, upper: Point, lower: Po
   for (let value = 0; value < luminance.length; value++) {
     count += luminance[value];
     if (dark < 0 && count >= data.length / 40) dark = value;
-    if (count >= data.length * 0.9 / 4) return value - dark >= profile.minEyeContrast;
+    if (count >= data.length * 0.9 / 4) return value - dark >= minimum;
   }
   return false;
 }
@@ -56,27 +56,47 @@ function readFace(landmarks: NormalizedLandmark[], photo: HTMLCanvasElement, vie
     x: landmarks[index].x * size.width,
     y: landmarks[index].y * size.height,
   });
+  const context = photo.getContext('2d')!;
+  const allowed = (yaw: number) => Number.isFinite(yaw) && (view === 'any' || acceptableYaw(view, yaw));
+  const yawOf = (left: number, right: number) =>
+    Math.atan2((landmarks[right].z - landmarks[left].z) * size.width, distance(point(left), point(right))) * 180 / Math.PI;
+  const stableAxis = (left: Point, right: Point) =>
+    Math.abs(Math.atan2(right.y - left.y, right.x - left.x) * 180 / Math.PI) <= profile.maxAutoTilt;
+  const chin = point(152);
+  const top = point(10);
+  const pitch = Math.atan2((landmarks[152].z - landmarks[10].z) * size.width, distance(chin, top)) * 180 / Math.PI;
+  if (!Number.isFinite(pitch) || Math.abs(pitch) > 35) return null;
+
   const [left, right] = profile.anchors.map(eye => point(eye.landmark));
   const anchors: Anchors = [left, right];
-  if (!validAnchors(anchors, size, profile.minAnchorDistance)) return null;
-  const tilt = Math.abs(Math.atan2(right.y - left.y, right.x - left.x) * 180 / Math.PI);
-  if (tilt > profile.maxAutoTilt) return null;
-  const [leftMesh, rightMesh] = profile.anchors.map(eye => landmarks[eye.landmark]);
-  const yaw = Math.atan2((rightMesh.z - leftMesh.z) * size.width, distance(left, right)) * 180 / Math.PI;
-  if (!Number.isFinite(yaw)) return null;
-  // Eye depth is a coarse rejection check for side and extreme pose, not camera calibration.
-  if (view === 'frontal' && Math.abs(yaw) > 22) return null;
-  if (view === 'quarter-left' && (yaw > -16 || yaw < -60)) return null;
-  if (view === 'quarter-right' && (yaw < 16 || yaw > 60)) return null;
-
+  const eyeYaw = yawOf(profile.anchors[0].landmark, profile.anchors[1].landmark);
   const widths = profile.anchors.map(eye => distance(point(eye.landmark), point(eye.inner)));
   const eyeOrder = point(profile.anchors[0].inner).x < point(profile.anchors[1].inner).x;
-  const eyesOpen = profile.anchors.every((eye, i) => widths[i] > distance(left, right) * 0.12 &&
-    distance(point(eye.upper), point(eye.lower)) / widths[i] >= profile.minEyeOpening);
-  if (!eyeOrder || !eyesOpen || Math.max(...widths) / Math.min(...widths) > (view === 'frontal' ? 1.8 : 2.2)) return null;
-  // Landmark geometry can look plausible over a drape. Flat eye regions are unreliable.
-  const context = photo.getContext('2d')!;
-  if (!profile.anchors.every((eye, i) => eyeHasDetail(context, point(eye.upper), point(eye.lower), widths[i]))) return null;
+  const eyesOpen = profile.anchors.every((eye, i) => {
+    const upper = point(eye.upper);
+    const lower = point(eye.lower);
+    const midpoint = { x: (upper.x + lower.x) / 2, y: (upper.y + lower.y) / 2 };
+    return widths[i] > distance(left, right) * 0.12 && distance(upper, lower) / widths[i] >= profile.minEyeOpening &&
+      hasDetail(context, midpoint, widths[i] * 0.22, widths[i] * 0.14, profile.minEyeContrast);
+  });
+  const eyes = allowed(eyeYaw) && validAnchors(anchors, size, profile.minAnchorDistance) && stableAxis(left, right) &&
+    eyeOrder && eyesOpen && Math.max(...widths) / Math.min(...widths) <= (view === 'frontal' ? 1.8 : 2.2)
+    ? { anchors, yaw: eyeYaw } : null;
+
+  const contour = foreheadIndices.map(point);
+  const leftForehead = contour[0];
+  const rightForehead = contour[contour.length - 1];
+  const span = distance(leftForehead, rightForehead);
+  const foreheadYaw = yawOf(foreheadIndices[0], foreheadIndices[foreheadIndices.length - 1]);
+  const radius = span * 0.045;
+  const inside = contour.every(p => p.x > radius && p.y > radius && p.x < size.width - radius && p.y < size.height - radius);
+  // A mesh can fill in occluded landmarks. Require a clear boundary on both sides of the upper face.
+  const forehead = allowed(foreheadYaw) && inside && validAnchors([leftForehead, rightForehead], size, 0.08) &&
+    stableAxis(leftForehead, rightForehead) &&
+    hasDetail(context, leftForehead, radius, radius, 12) && hasDetail(context, rightForehead, radius, radius, 12)
+    ? { points: contour, yaw: foreheadYaw } : null;
+  const yaw = eyes?.yaw ?? forehead?.yaw;
+  if (yaw === undefined) return null;
 
   // The face mesh includes forehead and chin. Add headroom above the forehead.
   const points = landmarks.map((_, index) => point(index));
@@ -84,7 +104,7 @@ function readFace(landmarks: NormalizedLandmark[], photo: HTMLCanvasElement, vie
   const y = Math.min(...points.map(p => p.y));
   const width = Math.max(...points.map(p => p.x)) - x;
   const height = Math.max(...points.map(p => p.y)) - y;
-  return { anchors, yaw, face: { x, y: y - height * 0.12, width, height: height * 1.12 } };
+  return { eyes, forehead, yaw, face: { x, y: y - height * 0.12, width, height: height * 1.12 } };
 }
 
 export function closeDetector() {

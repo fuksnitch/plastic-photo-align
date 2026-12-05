@@ -10,5 +10,5 @@ test('series classifies only clear frontal and quarter views', () => {
 test('series never resolves duplicate angles by file order', () => {
   assert.deepEqual(uniqueSeriesViews(['quarter-right', 'frontal', 'quarter-right']), [null, 'frontal', null]);
   assert.deepEqual(uniqueSeriesViews(['quarter-right', 'frontal', 'quarter-left']), ['quarter-right', 'frontal', 'quarter-left']);
-  assert.equal(new Set(Object.values(seriesMarkers).flat()).size, 6);
+  assert.equal(new Set(Object.values(seriesMarkers).flat()).size, 14);
 });
