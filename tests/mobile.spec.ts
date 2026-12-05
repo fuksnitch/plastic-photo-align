@@ -38,6 +38,9 @@ async function changedPortrait(page: Page, file = synthetic, flip = false, chang
 
 async function assertJpegMatchesCrop(page: Page, frame: number, file: string) {
   const link = page.locator(`[download="${file}"]`);
+  const files = page.locator('#downloads .save-separate');
+  await expect(files).toBeVisible();
+  if ((await files.getAttribute('open')) === null) await files.locator('summary').tap();
   await expect(link).toBeVisible();
   const stats = await link.evaluate(async (link: HTMLAnchorElement, frame) => {
     const image = new Image();
@@ -332,7 +335,7 @@ test('series sorts six shuffled rhinoplasty photos and exports three composites 
   await expect(page.getByText('Подогнать пару и кроп', { exact: true }).first()).toBeHidden();
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 8000 }),
-    page.getByText('Скачать три JPEG одним ZIP', { exact: true }).click(),
+    page.getByText('Скачать ZIP', { exact: true }).click(),
   ]);
   expect(download.suggestedFilename()).toBe('do-posle-seriya.zip');
   const archive = unzipSync(new Uint8Array(await readFile((await download.path())!)));
@@ -341,7 +344,7 @@ test('series sorts six shuffled rhinoplasty photos and exports three composites 
     expect([...data.slice(0, 2)]).toEqual([0xff, 0xd8]);
     expect(Buffer.from(data).includes(Buffer.from('Exif\0\0'))).toBe(false);
   }
-  const archiveLink = page.getByText('Скачать три JPEG одним ZIP', { exact: true });
+  const archiveLink = page.getByText('Скачать ZIP', { exact: true });
   const originalUrl = await archiveLink.getAttribute('href');
   await page.getByRole('button', { name: 'Исправить результат' }).tap();
   await expect(page.locator('#series-classification')).toBeVisible();
@@ -486,6 +489,7 @@ test('five tagged views export distinct basal and superior JPEGs', async ({ page
   await expect(page.getByRole('heading', { name: 'Базальный вид снизу' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Сверху со стороны головы' })).toBeVisible();
   await expect(page.locator('#series-downloads a')).toHaveCount(6);
+  await page.locator('#series-downloads summary').tap();
   await expect(page.locator('[download="do-posle-basal.jpg"]')).toBeVisible();
   await expect(page.locator('[download="do-posle-superior.jpg"]')).toBeVisible();
 });
@@ -700,4 +704,51 @@ test('branding changes series labels, one caption, footer text and a removable w
   await expect(page.locator('#series-downloads a')).toHaveCount(4);
   const restored = await watermarkPixels();
   restored.green.forEach((value, i) => expect(Math.abs(value - unbranded.green[i])).toBeLessThan(4));
+});
+
+test('a cropped close portrait and a distant portrait align on facial landmarks and offer focused saving', async ({ page }) => {
+  test.setTimeout(50_000);
+  await page.addInitScript(() => {
+    Object.defineProperties(navigator, {
+      canShare: { value: ({ files }: ShareData) => Boolean(files?.length) },
+      share: { value: async ({ files }: ShareData) => {
+        Object.assign(window, { sharedFiles: files?.map(file => ({ name: file.name, type: file.type })) });
+      } },
+    });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Крупный план' }).tap();
+  const base = (await readFile(synthetic)).toString('base64');
+  const [near, far] = await page.evaluate(async base => {
+    const photo = new Image();
+    photo.src = `data:image/jpeg;base64,${base}`;
+    await photo.decode();
+    return [true, false].map(near => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 768;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#748597';
+      ctx.fillRect(0, 0, 768, 768);
+      if (near) ctx.drawImage(photo, 104, 10, 560, 560, 0, 0, 768, 768);
+      else ctx.drawImage(photo, 145, 104, 512, 512);
+      return canvas.toDataURL('image/png').split(',')[1];
+    });
+  }, base);
+  await page.locator('#series-input-0').setInputFiles({ name: 'close.png', mimeType: 'image/png', buffer: Buffer.from(near, 'base64') });
+  await page.locator('#series-input-1').setInputFiles({ name: 'distant.png', mimeType: 'image/png', buffer: Buffer.from(far, 'base64') });
+  const result = page.locator('.series-pair');
+  await expect(result.getByText('В одном кадре лицо целиком', { exact: false })).toBeVisible({ timeout: 25_000 });
+  await expect(result.getByText('Выравнивание по внешним уголкам глаз', { exact: true })).toBeVisible();
+  const error = await result.locator('.preview').evaluate(node => {
+    const frames = Array.from(node.querySelectorAll('canvas'), canvas => canvas.getContext('2d')!.getImageData(55, 80, 130, 150).data);
+    return frames[0].reduce((sum, pixel, i) => sum + Math.abs(pixel - frames[1][i]), 0) / frames[0].length;
+  });
+  expect(error).toBeLessThan(18);
+  const save = page.locator('#series-downloads');
+  await expect(save.getByRole('link', { name: 'Скачать JPEG', exact: true })).toBeVisible();
+  await expect(save.locator('details')).toHaveCount(0);
+  await save.getByRole('button', { name: 'Поделиться', exact: true }).tap();
+  expect(await page.evaluate(() => (window as unknown as { sharedFiles: unknown }).sharedFiles))
+    .toEqual([{ name: 'do-posle.jpg', type: 'image/jpeg' }]);
+  expect(await save.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(await save.evaluate(element => element.clientWidth));
 });

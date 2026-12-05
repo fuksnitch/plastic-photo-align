@@ -1,3 +1,4 @@
+import { renderResultSaving } from './result-saving.ts';
 import './style.css';
 import { template } from './editor-template.ts';
 import { importPhoto, release } from './import-photo.ts';
@@ -547,34 +548,15 @@ button('refit-crop').addEventListener('click', () => {
 
 function showDownloads(jpegs: Jpegs, rev: number) {
   const area = el('downloads');
-  area.replaceChildren();
-  const entries = [[jpegs.pair, 'Пара «До / После»'], [jpegs.before, 'До'], [jpegs.after, 'После']] as const;
-  for (const [file, label] of entries) {
-    const row = document.createElement('div');
-    const link = document.createElement('a');
-    const url = URL.createObjectURL(file);
-    urls.push(url);
-    link.href = url;
-    link.download = file.name;
-    link.textContent = `Скачать ${label}`;
-    row.append(link);
-    const data: ShareData = { files: [file] };
-    if (navigator.canShare?.(data)) {
-      const share = document.createElement('button');
-      share.className = 'quiet';
-      share.textContent = 'Поделиться';
-      share.setAttribute('aria-label', `Поделиться: ${label}`);
-      share.addEventListener('click', () => {
-        void navigator.share(data).catch(error => {
-          if (rev === exportRevision && error.name !== 'AbortError') {
-            el('export-status').textContent = 'Системное сохранение недоступно. Воспользуйтесь скачиванием.';
-          }
-        });
-      });
-      row.append(share);
-    }
-    area.append(row);
-  }
+  urls = renderResultSaving(area, {
+    main: { file: jpegs.pair, label: 'Скачать JPEG' },
+    share: [jpegs.pair],
+    shareFirst: true,
+    separate: [{ file: jpegs.before, title: 'До' }, { file: jpegs.after, title: 'После' }],
+    onShareError: () => {
+      if (rev === exportRevision) el('export-status').textContent = 'Не удалось открыть меню сохранения. Можно скачать JPEG.';
+    },
+  });
   area.hidden = false;
 }
 

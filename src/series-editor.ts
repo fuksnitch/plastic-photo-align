@@ -1,3 +1,4 @@
+import { renderResultSaving } from './result-saving.ts';
 import { adjust, center, centeredFit, covers, cropAt, identity, initialCrop, neutral,
   type Adjustment, type Rect, type Transform } from './alignment.ts';
 import { exportPairJpeg, paintBrandPreview } from './export-jpeg.ts';
@@ -39,7 +40,7 @@ const sliderSpecs = [
   ['shift-x', 'Горизонталь', -125, 125, 0.1],
   ['shift-y', 'Вертикаль', -125, 125, 0.1],
   ['rotation', 'Поворот', -180, 180, 0.1],
-  ['scale', 'Масштаб', 20, 500, 1],
+  ['scale', 'Масштаб «После»', 20, 500, 1],
   ['crop-x', 'Центр кропа по горизонтали', 0, 100, 0.1],
   ['crop-y', 'Центр кропа по вертикали', 0, 100, 0.1],
   ['crop-width', 'Ширина кропа', 5, 100, 0.1],
@@ -89,7 +90,7 @@ const markup = `
     <button id="series-edit" class="quiet" aria-pressed="false">Исправить результат</button>
   </div>
   <p id="series-export-status" class="profile-hint" role="status"></p>
-  <div id="series-downloads" class="series-downloads"></div>
+  <div id="series-downloads" class="result-saving"></div>
   <details id="series-branding" class="brand-settings"></details>
   <button id="series-retry" class="quiet" hidden>Повторить подготовку</button>
   <div id="series-pairs"></div>
@@ -119,7 +120,7 @@ function makePair(
   let source: SeriesPair['source'] = 'markers';
   const descriptor = operations[operation].views.find(option => option.id === view);
   const supported = descriptor && eyeView(operation, descriptor);
-  if (!transform && supported && !framing.mismatch) {
+  if (!transform && supported) {
     const fit = matchFace(before.face, after.face, before.photo, after.photo, supported);
     if (fit) {
       source = fit.kind;
@@ -203,6 +204,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
       details.hidden = !editing;
       if (!editing) details.open = false;
     });
+    root.querySelectorAll<HTMLButtonElement>('[data-adjust-scale]').forEach(scale => { scale.hidden = editing; });
   }
 
   function requestExports(delay = 0) {
@@ -301,7 +303,8 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
           <div class="frame"><canvas id="series-frame-${id}-${i}" width="${width}" height="${height}" role="img" aria-label="${label}, ${side}"></canvas></div>
           <figcaption>${side}</figcaption></figure>`).join('')}</div>
         <p id="series-coverage-${id}" class="field-error" hidden>Обрезка выходит за границы кадра. Подгоните пару или уменьшите кроп.</p>
-        <details data-series-edit hidden><summary>Подогнать пару и кроп</summary>
+        ${pair.source === 'centered' ? `<button class="quiet series-scale" data-adjust-scale id="series-adjust-${id}">Подогнать масштаб</button>` : ''}
+        <details id="series-tools-${id}" data-series-edit hidden><summary>Подогнать пару и кроп</summary>
           <div class="two controls">${sliderSpecs.map(([key, text, min, max, step]) => `<label class="slider"><span>${text}</span>
             <input id="series-${id}-${key}" type="range" min="${min}" max="${max}" step="${step}"></label>`).join('')}</div>
           <button id="series-refit-${id}" class="quiet">Подобрать кроп</button>
@@ -311,6 +314,14 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     }).join('');
 
     for (const [id, pair] of pairs) {
+      if (pair.source === 'centered') {
+        button(`series-adjust-${id}`).addEventListener('click', () => {
+          editing = true;
+          syncEditing();
+          el<HTMLDetailsElement>(`series-tools-${id}`).open = true;
+          field(`series-${id}-scale`).focus();
+        });
+      }
       for (const [key] of sliderSpecs) {
         const slider = field(`series-${id}-${key}`);
         slider.addEventListener('input', () => updatePair(id, pair, key, slider.valueAsNumber));
@@ -516,17 +527,6 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     updatePairs();
   });
 
-  function link(file: Blob, label: string, name: string) {
-    const anchor = document.createElement('a');
-    anchor.download = name;
-    const url = URL.createObjectURL(file);
-    urls.push(url);
-    anchor.href = url;
-    anchor.textContent = label;
-    if (name.endsWith('.zip') || pairs.size === 1) anchor.className = 'primary series-archive';
-    el('series-downloads').append(anchor);
-  }
-
   async function prepareExports() {
     if (editing || loading.some(Boolean) || !ready()) return;
     exporting = true;
@@ -543,29 +543,26 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
         ));
         if (generation !== exportGeneration) return;
       }
+      let main = { file: files[0], label: 'Скачать JPEG' };
       if (files.length > 1) {
         const { zipSync } = await import('fflate');
         const entries: Record<string, Uint8Array> = {};
         for (const file of files) entries[file.name] = new Uint8Array(await file.arrayBuffer());
         if (generation !== exportGeneration) return;
         const archive = zipSync(entries, { level: 0 });
-        const zipLabel = files.length === 3 ? 'Скачать три JPEG одним ZIP' : 'Скачать все JPEG одним ZIP';
-        link(new Blob([new Uint8Array(archive)], { type: 'application/zip' }), zipLabel, 'do-posle-seriya.zip');
+        main = { file: new File([new Uint8Array(archive)], 'do-posle-seriya.zip', { type: 'application/zip' }), label: 'Скачать ZIP' };
       }
-      files.forEach((file, i) => link(file, files.length === 1 ? 'Скачать JPEG' : `Скачать · ${labels[i]}`, file.name));
-      const data: ShareData = { files };
-      if (navigator.canShare?.(data)) {
-        const share = document.createElement('button');
-        share.textContent = 'Поделиться JPEG';
-        share.addEventListener('click', () => {
-          void navigator.share(data).catch(error => {
-            if (generation === exportGeneration && error.name !== 'AbortError') {
-              el('series-export-status').textContent = 'Системное сохранение недоступно. Воспользуйтесь скачиванием.';
-            }
-          });
-        });
-        el('series-downloads').append(share);
-      }
+      urls = renderResultSaving(el('series-downloads'), {
+        main,
+        share: files,
+        shareFirst: files.length === 1,
+        separate: files.length > 1 ? files.map((file, i) => ({ file, title: labels[i] })) : [],
+        onShareError: () => {
+          if (generation === exportGeneration) {
+            el('series-export-status').textContent = 'Не удалось открыть меню сохранения. Файлы доступны для скачивания.';
+          }
+        },
+      });
       el('series-export-status').textContent = files.length === 1 ? 'Сравнение готово.' : `Готово JPEG: ${files.length}.`;
     } catch {
       if (generation === exportGeneration) {

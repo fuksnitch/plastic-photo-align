@@ -1,5 +1,5 @@
 import { FaceLandmarker, FilesetResolver, type NormalizedLandmark } from '@mediapipe/tasks-vision';
-import { distance, validAnchors, type Anchors, type Point, type Rect } from './alignment.ts';
+import { clamp, distance, validAnchors, type Anchors, type Point, type Rect, type Size } from './alignment.ts';
 import { rhinoplastyFrontal as profile, type EyeView } from './profile.ts';
 import { acceptableYaw, type Detection } from './face-alignment.ts';
 import { faceFraming } from './framing.ts';
@@ -50,6 +50,14 @@ function hasDetail(context: CanvasRenderingContext2D, point: Point, radiusX: num
     if (count >= data.length * 0.9 / 4) return value - dark >= minimum;
   }
   return false;
+}
+
+function meshBounds(landmarks: NormalizedLandmark[], size: Size): Rect {
+  const x = landmarks.map(point => point.x * size.width);
+  const y = landmarks.map(point => point.y * size.height);
+  const left = Math.min(...x);
+  const top = Math.min(...y);
+  return { x: left, y: top, width: Math.max(...x) - left, height: Math.max(...y) - top };
 }
 
 function readFace(
@@ -112,15 +120,38 @@ function readFace(
   if (yaw === undefined) return null;
 
   // The face mesh includes forehead and chin. Add headroom above the forehead.
-  const points = landmarks.map((_, index) => point(index));
-  const x = Math.min(...points.map(p => p.x));
-  const y = Math.min(...points.map(p => p.y));
-  const width = Math.max(...points.map(p => p.x)) - x;
-  const height = Math.max(...points.map(p => p.y)) - y;
+  const { x, y, width, height } = meshBounds(landmarks, size);
   return {
     eyes, forehead, yaw, relit, framing: faceFraming({ x, y, width, height }, size),
     face: { x, y: y - height * 0.12, width, height: height * 1.12 },
   };
+}
+
+function refineDistantFace(landmarker: FaceLandmarker, landmarks: NormalizedLandmark[], photo: HTMLCanvasElement,
+  view: EyeView | 'any') {
+  const bounds = meshBounds(landmarks, photo);
+  const length = Math.max(bounds.width, bounds.height);
+  const shortEdge = Math.min(photo.width, photo.height);
+  if (!Number.isFinite(length) || length < 55 || length > shortEdge * 0.42) return null;
+
+  // Refine the one face already detected in the full image. Keep geometry and contrast checks in source pixels.
+  const side = Math.min(shortEdge, Math.ceil(length * 2.4));
+  const x = clamp(bounds.x + (bounds.width - side) / 2, 0, photo.width - side);
+  const y = clamp(bounds.y + (bounds.height - side) / 2, 0, photo.height - side);
+  const analysis = document.createElement('canvas');
+  analysis.width = analysis.height = 640;
+  try {
+    analysis.getContext('2d')!.drawImage(photo, x, y, side, side, 0, 0, analysis.width, analysis.height);
+    const faces = landmarker.detect(analysis).faceLandmarks;
+    if (faces.length !== 1) return null;
+    const points = faces[0].map(point => ({ ...point,
+      x: (x + point.x * side) / photo.width, y: (y + point.y * side) / photo.height, z: point.z * side / photo.width,
+    }));
+    const refined = meshBounds(points, photo);
+    const ratio = Math.max(refined.width, refined.height) / length;
+    if (ratio < 0.75 || ratio > 1.3 || distance(refined, bounds) > length * 0.18) return null;
+    return readFace(points, photo, view);
+  } finally { release(analysis); }
 }
 
 export function closeDetector() {
@@ -134,8 +165,13 @@ export async function getDetector() {
   return (photo: HTMLCanvasElement, view: EyeView | 'any' = 'frontal') => {
     const faces = landmarker.detect(photo).faceLandmarks;
     if (faces.length > 1) return null;
-    const original = faces[0] ? readFace(faces[0], photo, view) : null;
+    let original = faces[0] ? readFace(faces[0], photo, view) : null;
     if (original?.eyes) return original;
+    if (faces[0]) {
+      const refined = refineDistantFace(landmarker, faces[0], photo, view);
+      if (refined?.eyes && (!original || Math.abs(original.yaw - refined.yaw) <= 10)) return refined;
+      if (!original && refined) original = refined;
+    }
 
     const analysis = shadowAnalysis(photo);
     if (!analysis) return original;

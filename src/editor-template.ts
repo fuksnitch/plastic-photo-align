@@ -114,7 +114,7 @@ export const template = `
     <div><h2 id="save-title">Сохраните результат</h2><p>Один JPEG с парой и два отдельных JPEG.</p></div>
     <button id="export" class="primary">Подготовить JPEG</button>
     <p id="export-status" role="status"></p>
-    <div id="downloads" hidden></div>
+    <div id="downloads" class="result-saving" hidden></div>
     <details id="pair-branding" class="brand-settings"></details>
   </section>
   </div>

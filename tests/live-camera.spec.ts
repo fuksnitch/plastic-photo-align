@@ -222,7 +222,7 @@ test('live series survives closing the tab, classifies shuffled angles and expor
   await resumed.getByRole('button', { name: 'Собрать найденные пары' }).tap();
   await expect(resumed.locator('#series-live-summary')).toContainText('Кадров без пары: 1');
   await expect(resumed.locator('#series-pairs article')).toHaveCount(3, { timeout: 25_000 });
-  const zip = resumed.getByRole('link', { name: 'Скачать три JPEG одним ZIP' });
+  const zip = resumed.getByRole('link', { name: 'Скачать ZIP' });
   await expect(zip).toBeVisible({ timeout: 25_000 });
   const [download] = await Promise.all([resumed.waitForEvent('download'), zip.tap()]);
   expect(Object.keys(unzipSync(await readFile((await download.path())!))).sort()).toEqual([
