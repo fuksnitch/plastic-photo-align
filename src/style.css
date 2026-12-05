@@ -229,6 +229,9 @@ input[type=range] { display: block; width: 100%; height: 33px; margin: 0; accent
 .welcome-plans button strong { color: var(--accent); }
 .welcome-plans button span { color: var(--quiet); font-size: .79rem; line-height: 1.35; }
 .welcome-plans button:hover { border-color: var(--accent); background: var(--soft); }
+.welcome-creator { width: 100%; border-top: 1px solid var(--line); padding-top: .7rem; font-size: .81rem; color: var(--quiet); }
+.welcome-creator div { display: flex; flex-wrap: wrap; justify-content: center; column-gap: .85rem; }
+.welcome-creator a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
 .intake-head button { background: var(--soft); border-color: transparent; }
 .series-pair .frame canvas { aspect-ratio: auto; height: auto; }
 .welcome-mark i { width: 42px; height: 42px; border-radius: 12px; }
@@ -271,6 +274,7 @@ input[type=range] { display: block; width: 100%; height: 33px; margin: 0; accent
 .live-capture-actions .slider > span { font-size: .72rem; }
 .live-capture-actions .slider { margin: 0; }
 .live-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+#live-lens-actions button { flex: 1 1 9rem; }
 .live-shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
 .live-shot { border: 1px solid var(--line); border-radius: .65rem; padding: .48rem; display: grid; gap: .45rem; }
 .live-shot img { width: 100%; max-height: 7rem; object-fit: contain; border-radius: .35rem; }

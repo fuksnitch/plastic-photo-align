@@ -411,6 +411,9 @@ test('welcome exposes both plans and two photos immediately produce a single JPE
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Общий план' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Крупный план' })).toBeVisible();
+  await expect(page.getByText('Высоцкий Лев Ильич')).toBeVisible();
+  await expect(page.getByRole('link', { name: '@LVplastics' })).toHaveAttribute('href', 'https://t.me/LVplastics');
+  await expect(page.getByRole('link', { name: 'LVsurgeon@yandex.ru' })).toHaveAttribute('href', 'mailto:LVsurgeon@yandex.ru');
   await expect(page.locator('#app-workspace')).toBeHidden();
   await page.getByRole('button', { name: 'Общий план' }).tap();
   await expect(page.getByText('Загрузите фото', { exact: true })).toBeVisible();

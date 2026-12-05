@@ -3,6 +3,8 @@ type CameraCapabilities = MediaTrackCapabilities & { zoom?: { min?: number; max?
 
 export class MainCameraUnavailable extends Error {}
 
+export type RearCamera = { stream: MediaStream; mode: 'fixed' | 'automatic' };
+
 function lensName(label: string) {
   return label.normalize('NFKC').toLowerCase().replace(/[()\p{Pd}]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -22,16 +24,22 @@ function switchingLens(label: string) {
   return /\b(?:triple|dual|multi|auto macro)\b|(?:back|rear).*virtual|тройн|тр[её]хкамер|двойн|сдвоенн|автомакро|виртуальн/i.test(lensName(label));
 }
 
-export function isFixedCamera(track: MediaStreamTrack, expectedDeviceId?: string, listedLabel = '') {
-  const { deviceId, zoom } = track.getSettings() as CameraSettings;
-  const range = (track.getCapabilities?.() as CameraCapabilities | undefined)?.zoom;
-  // A 1× constraint does not lock the physical lens of a composite camera during close focus.
+export function isUsableRearCamera(track: MediaStreamTrack, expectedDeviceId?: string, listedLabel = '') {
+  const { deviceId, facingMode, zoom } = track.getSettings() as CameraSettings;
   return !(deviceId && expectedDeviceId && deviceId !== expectedDeviceId) &&
-    ![track.label, listedLabel].some(label => ultraWideLens(label) || switchingLens(label)) &&
-    !(zoom !== undefined && zoom < 0.99) && !(range?.min !== undefined && range.min < 0.99);
+    facingMode !== 'user' &&
+    ![track.label, listedLabel].some(label => ultraWideLens(label) || /^(?:front|передняя|фронтальная)(?: |$)/.test(lensName(label))) &&
+    !(zoom !== undefined && zoom < 0.99);
 }
 
-export async function openMainRearCamera(media: MediaDevices, signal: AbortSignal) {
+export function isFixedCamera(track: MediaStreamTrack, expectedDeviceId?: string, listedLabel = '') {
+  // A 1× constraint does not lock the physical lens of a composite camera during close focus.
+  const range = (track.getCapabilities?.() as CameraCapabilities | undefined)?.zoom;
+  return isUsableRearCamera(track, expectedDeviceId, listedLabel) &&
+    ![track.label, listedLabel].some(switchingLens) && !(range?.min !== undefined && range.min < 0.99);
+}
+
+export async function openMainRearCamera(media: MediaDevices, signal: AbortSignal): Promise<RearCamera | null> {
   const request = (deviceId?: string) => media.getUserMedia({
     audio: false,
     video: {
@@ -41,40 +49,46 @@ export async function openMainRearCamera(media: MediaDevices, signal: AbortSigna
     },
   });
 
-  let stream = await request();
-  const release = () => stream.getTracks().forEach(track => track.stop());
+  let stream: MediaStream | null = await request();
+  const release = () => {
+    stream?.getTracks().forEach(track => track.stop());
+    stream = null;
+  };
   let keep = false;
   signal.addEventListener('abort', release, { once: true });
   try {
     if (signal.aborted) return null;
-    let track = stream.getVideoTracks()[0];
-    if (!track) {
-      keep = true;
-      return stream;
-    }
-    const { deviceId } = track.getSettings();
     // The camera list usually has readable lens labels after permission is granted.
     const devices = await media.enumerateDevices?.().catch(() => []);
     if (signal.aborted) return null;
     const videos = devices?.filter(device => device.kind === 'videoinput') ?? [];
-    const initialLabel = videos.find(device => device.deviceId === deviceId)?.label;
-    const initialFixed = isFixedCamera(track, undefined, initialLabel);
-    const main = videos.find(device => device.deviceId && mainRearLens(device.label) &&
-      (device.deviceId !== deviceId || initialFixed));
-    if (main) {
-      // Even if the default looks like 1×, open the individual device explicitly. iOS may allow one active capture.
+    const labelFor = (track: MediaStreamTrack | undefined) => {
+      const id = track?.getSettings().deviceId;
+      return id ? videos.find(device => device.deviceId === id)?.label : undefined;
+    };
+    let track = stream.getVideoTracks()[0];
+    const main = videos.find(device => device.deviceId && mainRearLens(device.label));
+    const initialIsMain = track && mainRearLens(track.label) && isFixedCamera(track, undefined, labelFor(track));
+    if (main && !initialIsMain && track?.getSettings().deviceId !== main.deviceId) {
+      // Prefer the physical camera and avoid simultaneous streams on Safari.
       release();
       try { stream = await request(main.deviceId); }
-      catch { throw new MainCameraUnavailable(); }
+      catch { /* The default camera may still provide a usable preview. */ }
+      if (signal.aborted) return null;
+      track = stream?.getVideoTracks()[0];
+      if (stream && track && isFixedCamera(track, main.deviceId, main.label)) {
+        keep = true;
+        return { stream, mode: 'fixed' };
+      }
+      release();
+      stream = await request();
       if (signal.aborted) return null;
       track = stream.getVideoTracks()[0];
-      if (!track || !isFixedCamera(track, main.deviceId, main.label)) throw new MainCameraUnavailable();
-    } else if (!initialFixed) {
-      throw new MainCameraUnavailable();
     }
-    if (signal.aborted) return null;
+    const label = labelFor(track);
+    if (track && !isUsableRearCamera(track, undefined, label)) throw new MainCameraUnavailable();
     keep = true;
-    return stream;
+    return { stream, mode: track && !isFixedCamera(track, undefined, label) ? 'automatic' : 'fixed' };
   } finally {
     signal.removeEventListener('abort', release);
     if (!keep) release();

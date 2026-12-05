@@ -6,7 +6,7 @@ import { seriesViewLabel, viewsForOperation, type SeriesView } from './series.ts
 import { createLiveDraft } from './live-draft.ts';
 import { matchLiveSeries, selectLiveShots, type LiveComparison, type LiveSetup, type LiveShot, type Stage } from './live-series.ts';
 import { inspectSeriesPhoto } from './series-analysis.ts';
-import { isFixedCamera, MainCameraUnavailable, openMainRearCamera } from './camera-stream.ts';
+import { isFixedCamera, isUsableRearCamera, MainCameraUnavailable, openMainRearCamera, type RearCamera } from './camera-stream.ts';
 import { mountOriginalSaving } from './result-saving.ts';
 
 const stages = [
@@ -31,13 +31,18 @@ const markup = `
     <span id="live-guide-kind" class="live-guide-kind"></span>
   </div>
   <p id="live-status" class="profile-hint live-status" role="status"></p>
-  <div id="live-retry-actions" class="live-actions" hidden>
-    <button id="live-retry" class="primary">Включить камеру</button>
-    <button id="live-gallery" class="quiet">Выбрать фото из галереи</button>
-  </div>
   <div id="live-capture-actions" class="live-capture-actions" hidden>
     <button id="live-capture" class="primary">Снять фото «До»</button>
     <label class="slider"><span>Направляющие</span><input id="live-opacity" type="range" min="0" max="100" value="68"></label>
+  </div>
+  <div id="live-lens-actions" class="live-actions" hidden>
+    <button id="live-native" class="primary">Снять системной камерой</button>
+    <button id="live-allow-auto" class="quiet" hidden>Снимать в браузере</button>
+    <input id="live-native-input" type="file" accept="image/*" capture="environment" hidden>
+  </div>
+  <div id="live-retry-actions" class="live-actions" hidden>
+    <button id="live-retry" class="quiet">Включить камеру</button>
+    <button id="live-gallery" class="quiet">Выбрать фото из галереи</button>
   </div>
   <div class="live-actions" id="live-reference-actions" hidden>
     <button id="live-load-reference" class="quiet">Загрузить фото «До»</button>
@@ -77,7 +82,7 @@ function makeJpeg(source: CanvasImageSource, width: number, height: number, name
 
 function cameraError(error: unknown) {
   if (error instanceof MainCameraUnavailable) {
-    return 'Не удалось закрепить отдельную камеру 1×. Снимите на 1× в приложении «Камера» и выберите фото из галереи.';
+    return 'Для съёмки на 1× откройте системную камеру. Кадр вернётся в эту серию.';
   }
   const name = error instanceof DOMException ? error.name : '';
   if (name === 'NotAllowedError' || name === 'SecurityError') {
@@ -110,6 +115,9 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   let stream: MediaStream | null = null;
   let cameraRequest: AbortController | null = null;
   let activeDeviceId: string | undefined;
+  let cameraMode: RearCamera['mode'] | null = null;
+  let allowAutomatic = false;
+  let nativeShot: { stage: Stage; view: SeriesView | null } | null = null;
   let busy = false;
   let scanning = false;
   let stage: Stage = 0;
@@ -272,13 +280,20 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     const after = shots.length - before;
     const pending = shots.filter(shot => !shot.scanned).length;
     const result = compare();
+    const canShoot = running && (cameraMode === 'fixed' || allowAutomatic);
     el('frame').hidden = !stream;
-    el('capture-actions').hidden = !running;
+    el('capture-actions').hidden = !canShoot;
+    el('lens-actions').hidden = starting || (running && cameraMode !== 'automatic');
+    button('native').disabled = busy;
+    button('native').className = canShoot ? 'quiet' : 'primary';
+    button('allow-auto').hidden = !running || cameraMode !== 'automatic' || allowAutomatic;
     el('retry-actions').hidden = starting || running || !message;
     el('status').classList.toggle('loading-text', starting);
     el('reference-actions').hidden = stage !== 1;
     const chosen = view();
-    el('status').textContent = message || (referenceShot() ? 'Совместите ориентиры с контуром кадра «До».' :
+    el('status').textContent = message || (cameraMode === 'automatic' ?
+      'Браузер может переключиться на 0,5× при приближении. Для контроля объектива используйте системную камеру.' :
+      referenceShot() ? 'Совместите ориентиры с контуром кадра «До».' :
       chosen ? `Следующий кадр будет отмечен как «${seriesViewLabel(operation(), chosen)}».` :
         'Снимайте ракурсы в любом порядке. Если ракурс сложный, выберите его в подсказке.');
     select('operation').disabled = some || busy;
@@ -291,7 +306,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     });
     button('capture').textContent = busy ? 'Сохраняем…' : `Снять фото «${stages[stage].label}»`;
     button('capture').classList.toggle('loading-text', busy);
-    button('capture').disabled = busy || !running;
+    button('capture').disabled = busy || !canShoot;
     button('load-reference').disabled = busy;
     button('next-stage').hidden = stage !== 0 || !before;
     button('compare').hidden = !before || !after;
@@ -339,6 +354,8 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     cameraRequest?.abort();
     cameraRequest = null;
     activeDeviceId = undefined;
+    cameraMode = null;
+    allowAutomatic = false;
     starting = false;
     running = false;
     stream?.getTracks().forEach(track => track.stop());
@@ -360,13 +377,15 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     message = 'Ожидаем доступ к камере…';
     render();
     try {
-      const next = await openMainRearCamera(media, signal);
-      if (!next) return;
+      const camera = await openMainRearCamera(media, signal);
+      if (!camera) return;
+      const { stream: next, mode } = camera;
       if (signal.aborted) {
         next.getTracks().forEach(track => track.stop());
         return;
       }
       stream = next;
+      cameraMode = mode;
       const track = next.getVideoTracks()[0];
       activeDeviceId = track?.getSettings().deviceId;
       track?.addEventListener('ended', () => {
@@ -423,13 +442,12 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     } finally { scanning = false; }
   }
 
-  async function saveShot(next: Stage, source: (name: string) => Promise<File>, original?: File) {
+  async function saveShot(next: Stage, source: (name: string) => Promise<File>, original?: File, chosen = view()) {
     if (busy) return;
     busy = true;
     feedback('');
     render();
     try {
-      const chosen = view();
       const currentSetup = setup ?? { id: crypto.randomUUID(), operation: operation(), plan: plan() };
       const file = await source(`${stages[next].slug}-${++shotNumber}.jpg`);
       const shot: LiveShot = { id: crypto.randomUUID(), stage: next, file, original, angle: chosen, scanned: !!chosen, manualAngle: !!chosen,
@@ -510,6 +528,27 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   el('back').addEventListener('click', onBack);
   el('gallery').addEventListener('click', () => onGallery(plan()));
   el('retry').addEventListener('click', () => void startCamera());
+  el('allow-auto').addEventListener('click', () => {
+    allowAutomatic = true;
+    render();
+    button('capture').focus();
+  });
+  el('native').addEventListener('click', () => {
+    nativeShot = { stage, view: view() };
+    stopCamera();
+    message = 'Системная камера. Выберите 1×, если доступен выбор объектива.';
+    render();
+    input('native-input').click();
+  });
+  input('native-input').addEventListener('change', () => {
+    const file = input('native-input').files?.[0];
+    input('native-input').value = '';
+    const shot = nativeShot;
+    nativeShot = null;
+    if (!file || !shot || !open) return;
+    message = 'Можно снять ещё кадр системной камерой или включить предпросмотр.';
+    saveImportedShot(shot.stage, file, shot.view);
+  });
   el('clear').addEventListener('click', () => void clearShots());
   el('next-stage').addEventListener('click', () => {
     pickStage(1);
@@ -524,18 +563,21 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   input('reference').addEventListener('change', () => {
     const file = input('reference').files?.[0];
     input('reference').value = '';
-    if (!file) return;
-    void saveShot(0, async name => {
+    if (file) saveImportedShot(0, file, view());
+  });
+  function saveImportedShot(next: Stage, file: File, chosen: SeriesView | null) {
+    void saveShot(next, async name => {
       const photo = await importPhoto(file, 1500);
       try { return await makeJpeg(photo, photo.width, photo.height, name); }
       finally { release(photo); }
-    }, file);
-  });
+    }, file, chosen);
+  }
   el('capture').addEventListener('click', () => {
     const track = stream?.getVideoTracks()[0];
-    if (track && !isFixedCamera(track, activeDeviceId)) {
+    const usable = cameraMode === 'automatic' ? isUsableRearCamera : isFixedCamera;
+    if (track && !usable(track, activeDeviceId)) {
       stopCamera();
-      message = 'Браузер сменил объектив. Включите основную камеру снова или выберите фото из галереи.';
+      message = 'Браузер сменил объектив. Снимите системной камерой или включите предпросмотр снова.';
       render();
       return;
     }
@@ -557,7 +599,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   });
 
   function suspend() {
-    if (!open) return;
+    if (!open || !cameraRequest) return;
     stopCamera();
     message = 'Камера остановлена. Включите её снова, чтобы продолжить.';
     render();
@@ -600,6 +642,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       if (!open) return;
       open = false;
       stopCamera();
+      nativeShot = null;
       guideId = null;
       root.hidden = true;
     },

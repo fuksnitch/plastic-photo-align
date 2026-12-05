@@ -23,6 +23,10 @@ export const template = `
         <strong>${planLabels.wide}</strong><span id="hint-wide">Лицо целиком или область с окружением</span>
       </button>
     </div>
+    <footer class="welcome-creator">
+      <span>Создатель <strong>Высоцкий Лев Ильич</strong></span>
+      <div><a href="https://t.me/LVplastics">@LVplastics</a><a href="mailto:LVsurgeon@yandex.ru">LVsurgeon@yandex.ru</a></div>
+    </footer>
   </section>
 </main>
 <main id="live-workspace" hidden></main>

@@ -336,7 +336,7 @@ test('live review recovers the four missing views and exports all seven manually
   expect(files.sort()).toEqual(angles.map(angle => `do-posle-${angle}.jpg`).sort());
 });
 
-async function useLensFixture(page: Page, mode: 'physical' | 'virtual' | 'ultra-only') {
+async function useLensFixture(page: Page, mode: 'physical' | 'physical-already' | 'physical-fails' | 'virtual' | 'ultra-only') {
   await page.addInitScript(mode => {
     const calls: { device: string; audio: boolean | MediaTrackConstraints | undefined }[] = [];
     const stopped: string[] = [];
@@ -376,12 +376,14 @@ async function useLensFixture(page: Page, mode: 'physical' | 'virtual' | 'ultra-
         const id = typeof video === 'object' && typeof video.deviceId === 'object' && !Array.isArray(video.deviceId) ?
           video.deviceId.exact : null;
         calls.push({ device: String(id ?? 'default'), audio });
+        if (id === 'main' && mode === 'physical-fails') throw new DOMException('Camera unavailable', 'NotReadableError');
         if (id === 'main') return new Promise<MediaStream>(resolve => {
           state.releaseMain = () => resolve(makeStream('main'));
         });
+        if (mode === 'physical-already') return makeStream('main');
         return makeStream(mode === 'ultra-only' ? 'ultra' : 'virtual');
       },
-      enumerateDevices: async () => mode === 'physical' ? [data('virtual'), data('front'), data('ultra'), data('tele'), data('main')]
+      enumerateDevices: async () => mode.startsWith('physical') ? [data('virtual'), data('front'), data('ultra'), data('tele'), data('main')]
         : [data('front'), data(mode === 'virtual' ? 'virtual' : 'ultra')],
     } });
     Object.defineProperty(HTMLVideoElement.prototype, 'play', { value: async () => {} });
@@ -412,13 +414,40 @@ test('live camera replaces a compound camera already at 1× with the physical le
   expect((await lensState(page)).stopped).toEqual(['virtual', 'main']);
 });
 
-test('a virtual rear camera is rejected even if it already reports zoom 1×', async ({ page }) => {
+test('a virtual rear camera opens the guides and requires a choice before browser capture', async ({ page }) => {
   await useLensFixture(page, 'virtual');
   await page.goto('/');
   await page.getByRole('button', { name: 'Лайв-фото' }).tap();
-  await expect(page.locator('#live-status')).toContainText('Не удалось закрепить отдельную камеру 1×');
-  await expect(page.locator('#live-frame')).toBeHidden();
-  expect(await lensState(page)).toMatchObject({ calls: [{ device: 'default', audio: false }], stopped: ['virtual'], zooms: [] });
+  await expect(page.locator('#live-status')).toContainText('может переключиться на 0,5×');
+  await expect(page.locator('#live-frame')).toBeVisible();
+  await expect(page.locator('#live-native')).toBeVisible();
+  await expect(page.locator('#live-capture')).toBeHidden();
+  await page.locator('#live-allow-auto').tap();
+  await expect(page.locator('#live-capture')).toBeEnabled();
+  expect(await lensState(page)).toMatchObject({ calls: [{ device: 'default', audio: false }], stopped: [], zooms: [] });
+  await page.evaluate(() => (window as unknown as { lensTest: { switchToUltra: () => void } }).lensTest.switchToUltra());
+  await page.locator('#live-capture').tap();
+  await expect(page.locator('#live-status')).toContainText('Браузер сменил объектив');
+  await expect(page.locator('#live-review')).toBeHidden();
+  expect((await lensState(page)).stopped).toEqual(['virtual']);
+});
+
+test('a verified physical default is reused without asking Safari to reopen it', async ({ page }) => {
+  await useLensFixture(page, 'physical-already');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect(page.locator('#live-capture')).toBeVisible();
+  await expect(page.locator('#live-native')).toBeHidden();
+  expect(await lensState(page)).toMatchObject({ active: 'main', calls: [{ device: 'default', audio: false }], stopped: [] });
+});
+
+test('a failed exact camera request falls back to the default preview', async ({ page }) => {
+  await useLensFixture(page, 'physical-fails');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect(page.locator('#live-allow-auto')).toBeVisible();
+  await expect(page.locator('#live-frame')).toBeVisible();
+  expect(await lensState(page)).toMatchObject({ active: 'virtual', calls: [{ device: 'default' }, { device: 'main' }, { device: 'default' }] });
 });
 
 test('leaving during a lens switch stops the replacement stream when it arrives', async ({ page }) => {
@@ -432,14 +461,29 @@ test('leaving during a lens switch stops the replacement stream when it arrives'
   await expect(page.locator('#live-workspace')).toBeHidden();
 });
 
-test('live capture stays off when the browser exposes only the physical ultra-wide lens', async ({ page }) => {
+test('system camera fallback adds before and after photos to the same series when live can only use ultra-wide', async ({ page }) => {
   await useLensFixture(page, 'ultra-only');
   await page.goto('/');
   await page.getByRole('button', { name: 'Лайв-фото' }).tap();
-  await expect(page.locator('#live-status')).toContainText('Не удалось закрепить отдельную камеру 1×');
+  await expect(page.locator('#live-status')).toContainText('Для съёмки на 1× откройте системную камеру');
   await expect(page.locator('#live-capture')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Выбрать фото из галереи' })).toBeVisible();
   expect(await lensState(page)).toMatchObject({ stopped: ['ultra'], zooms: [] });
+  await expect(page.locator('#live-native-input')).toHaveAttribute('capture', 'environment');
+  await page.locator('#live-view').selectOption('basal');
+  const reference = fileURLToPath(new URL('./fixtures/oriented.jpg', import.meta.url));
+  for (const [stage, label] of ['До', 'После'].entries()) {
+    const button = page.locator(`#live-stage-${stage}`);
+    await button.tap();
+    const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#live-native').tap()]);
+    await picker.setFiles(reference);
+    await expect(button).toHaveText(`${label} · 1`);
+  }
+  await page.locator('#live-review-title').tap();
+  await expect(page.locator('.live-shot[data-stage="1"] a')).toHaveAttribute('download', 'oriented.jpg');
+  await page.getByRole('button', { name: 'Собрать коллажи' }).tap();
+  await expect(page.locator('#series-pairs article h3')).toHaveText('Базальный вид снизу');
+  await expect(page.locator('#series-downloads [download="do-posle.jpg"]')).toBeVisible();
 });
 
 
