@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { unzipSync } from 'fflate';
 
 async function useSyntheticCamera(page: Page) {
   await page.addInitScript(() => {
@@ -54,8 +55,9 @@ test('live camera guides align a synthetic pair and stay out of the captured JPE
   expect(await guide.evaluate((canvas: HTMLCanvasElement) => canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data.some(value => value !== 0))).toBe(true);
 
   await capture.tap();
-  const original = page.locator('#live-download-0');
-  await expect(original).toHaveAttribute('download', 'do-camera.jpg');
+  await page.locator('#live-review-title').tap();
+  const original = page.locator('.live-shot[data-stage="0"] a');
+  await expect(original).toHaveAttribute('download', 'do-1.jpg');
   const [download] = await Promise.all([page.waitForEvent('download'), original.tap()]);
   const bytes = await readFile((await download.path())!);
   expect(bytes.subarray(0, 2).toString('hex')).toBe('ffd8');
@@ -85,8 +87,8 @@ test('live camera guides align a synthetic pair and stay out of the captured JPE
   await expect(page.locator('#live-guide-kind')).toHaveText('Контур кадра «До»');
   expect(await guide.evaluate((canvas: HTMLCanvasElement) => canvas.getContext('2d')!.getImageData(158, 0, 4, 400).data.some(value => value !== 0))).toBe(true);
   await capture.tap();
-  await expect(page.locator('#live-download-1')).toHaveAttribute('download', 'posle-camera.jpg');
-  await page.getByRole('button', { name: 'Сравнить снятую пару' }).tap();
+  await expect(page.locator('.live-shot[data-stage="1"] a')).toHaveAttribute('download', 'posle-2.jpg');
+  await page.getByRole('button', { name: 'Собрать коллажи' }).tap();
   await expect(page.locator('#live-workspace')).toBeHidden();
   expect(await cameraState(page)).toEqual({ calls: 1, state: 'ended' });
   await expect(page.locator('#series-pairs article h3')).toHaveText('Базальный вид снизу', { timeout: 22_000 });
@@ -105,9 +107,10 @@ test('a photo from the gallery can provide the reference even when camera access
   const reference = fileURLToPath(new URL('./fixtures/oriented.jpg', import.meta.url));
   await page.locator('#live-reference').setInputFiles(reference);
   await expect(page.locator('#live-guide-kind')).toHaveText('Контур кадра «До»', { useInnerText: false });
-  await expect(page.locator('#live-download-0')).toHaveAttribute('download', 'do-camera.jpg');
-  await page.getByRole('button', { name: 'Очистить кадры' }).tap();
-  await expect(page.locator('#live-download-0')).toBeHidden();
+  await page.locator('#live-review-title').tap();
+  await expect(page.locator('.live-shot[data-stage="0"] a')).toHaveAttribute('download', 'do-1.jpg');
+  await page.getByRole('button', { name: 'Удалить черновик' }).tap();
+  await expect(page.locator('#live-review')).toBeHidden();
   await expect(page.locator('#live-view')).toBeEnabled();
   await page.getByRole('button', { name: 'Выбрать фото из галереи' }).tap();
   await expect(page.locator('#series-title')).toHaveText('Загрузите фото');
@@ -132,4 +135,133 @@ test('leaving while camera permission is pending stops the late stream', async (
   await page.evaluate(() => (window as unknown as { finishPermission: () => void }).finishPermission());
   await expect.poll(() => page.evaluate(() => (window as unknown as { lateTrack: MediaStreamTrack }).lateTrack.readyState)).toBe('ended');
   await expect(page.locator('#live-workspace')).toBeHidden();
+});
+
+async function usePortraitCamera(page: Page) {
+  await useSyntheticCamera(page);
+  await page.addInitScript(() => {
+    // Feed chosen fixtures to shutter reads. Separate tests verify the real video-to-canvas crop.
+    const frame = document.createElement('canvas');
+    frame.width = 640;
+    frame.height = 800;
+    const ctx = frame.getContext('2d')!;
+    const videoWidth = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoWidth')!.get!;
+    const videoHeight = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoHeight')!.get!;
+    Object.defineProperties(HTMLVideoElement.prototype, {
+      videoWidth: { get() { return videoWidth.call(this) ? frame.width : 0; } },
+      videoHeight: { get() { return videoHeight.call(this) ? frame.height : 0; } },
+    });
+    const draw = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, source: CanvasImageSource, ...args: number[]) {
+      Reflect.apply(draw, this, [source instanceof HTMLVideoElement ? frame : source, ...args]);
+    } as typeof draw;
+    Object.assign(window, { usePortrait: async (data: string, flip: boolean) => {
+      const image = new Image();
+      image.src = `data:image/jpeg;base64,${data}`;
+      await image.decode();
+      ctx.fillStyle = '#9aa8b3';
+      ctx.fillRect(0, 0, frame.width, frame.height);
+      ctx.save();
+      if (flip) {
+        ctx.translate(frame.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(image, 0, 80, 640, 640);
+      ctx.restore();
+    } });
+  });
+}
+
+async function usePortrait(page: Page, data: string, flip = false) {
+  await page.evaluate(([data, flip]) => (window as unknown as { usePortrait: (data: string, flip: boolean) => Promise<void> })
+    .usePortrait(data, flip), [data, flip] as const);
+}
+
+test('live series survives closing the tab, classifies shuffled angles and exports all matched JPEGs', async ({ page, context }) => {
+  test.setTimeout(95_000);
+  await usePortraitCamera(page);
+  const face = (await readFile(new URL('./fixtures/synthetic-face.jpg', import.meta.url))).toString('base64');
+  const quarter = (await readFile(new URL('./fixtures/synthetic-quarter.jpg', import.meta.url))).toString('base64');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect(page.locator('#live-capture')).toBeEnabled({ timeout: 15_000 });
+  await usePortrait(page, face);
+  for (let count = 1; count <= 6; count++) {
+    await page.locator('#live-capture').tap();
+    await expect(page.locator('#live-stage-0')).toHaveText(`До · ${count}`);
+  }
+  for (const [i, flip] of [false, true].entries()) {
+    await usePortrait(page, quarter, flip);
+    await page.locator('#live-capture').tap();
+    await expect(page.locator('#live-stage-0')).toHaveText(`До · ${7 + i}`);
+  }
+  await expect(page.locator('#live-storage')).toContainText('Черновик сохранён');
+  await page.close();
+
+  const resumed = await context.newPage();
+  await usePortraitCamera(resumed);
+  await resumed.goto('/');
+  await expect(resumed.locator('#hint-live')).toContainText('кадров: 8');
+  await resumed.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect(resumed.locator('#live-stage-1')).toHaveAttribute('aria-pressed', 'true');
+  await expect(resumed.locator('#live-capture')).toBeEnabled({ timeout: 15_000 });
+  await expect(resumed.locator('#live-view')).toHaveValue('');
+  for (const [index, [data, flip]] of [[quarter, true], [face, false], [quarter, false]].entries()) {
+    await usePortrait(resumed, data as string, flip as boolean);
+    await resumed.locator('#live-capture').tap();
+    await expect(resumed.locator('#live-stage-1')).toHaveText(`После · ${index + 1}`);
+  }
+  await resumed.locator('#live-view').selectOption('superior');
+  await resumed.locator('#live-capture').tap();
+  await expect(resumed.locator('#live-match-status')).toHaveText('Пар готово: 3. Кадров без пары: 1. Запасных кадров: 5.', { timeout: 25_000 });
+  await resumed.getByRole('button', { name: 'Собрать коллажи' }).tap();
+  await expect(resumed.locator('#series-live-summary')).toContainText('Кадров без пары: 1');
+  await expect(resumed.locator('#series-pairs article')).toHaveCount(3, { timeout: 25_000 });
+  const zip = resumed.getByRole('link', { name: 'Скачать три JPEG одним ZIP' });
+  await expect(zip).toBeVisible({ timeout: 25_000 });
+  const [download] = await Promise.all([resumed.waitForEvent('download'), zip.tap()]);
+  expect(Object.keys(unzipSync(await readFile((await download.path())!))).sort()).toEqual([
+    'do-posle-frontal.jpg', 'do-posle-quarter-left.jpg', 'do-posle-quarter-right.jpg',
+  ]);
+  await resumed.getByRole('button', { name: 'К кадрам серии' }).tap();
+  await expect(resumed.locator('.live-shot[data-stage="0"]')).toHaveCount(8);
+  await expect(resumed.locator('.live-shot[data-stage="1"]')).toHaveCount(4);
+  await resumed.getByRole('button', { name: 'Удалить черновик' }).tap();
+  await expect(resumed.locator('#live-review')).toBeHidden();
+  await resumed.reload();
+  await resumed.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
+  });
+  await resumed.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect(resumed.locator('#live-status')).toContainText('Разрешите доступ к камере');
+  await expect(resumed.locator('#hint-live')).not.toContainText('Продолжить черновик');
+  await expect(resumed.locator('#live-stage-0')).toHaveAttribute('aria-pressed', 'true');
+  await expect(resumed.locator('#live-review')).toBeHidden();
+});
+
+test('a blocked draft store still permits manual angle assignment and JPEG export', async ({ page }) => {
+  await useSyntheticCamera(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'indexedDB', {
+      get: () => { throw new DOMException('Disabled', 'SecurityError'); },
+    });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect(page.locator('#live-storage')).toContainText('Хранилище черновика недоступно');
+  await page.locator('#live-operation').selectOption('abdomen');
+  await page.locator('#live-capture').tap();
+  await expect(page.locator('#live-stage-0')).toHaveText('До · 1');
+  await page.locator('#live-stage-1').tap();
+  await page.locator('#live-capture').tap();
+  await expect(page.locator('#live-stage-1')).toHaveText('После · 1');
+  await expect(page.locator('#live-match-status')).toContainText('Укажите неизвестные ракурсы');
+  await expect(page.locator('#live-storage')).toContainText('только во вкладке');
+  await expect(page.locator('#live-compare')).toBeDisabled();
+  await page.locator('#live-review-title').tap();
+  await page.getByLabel('Ракурс кадра «До»').selectOption('quarter-left');
+  await page.getByLabel('Ракурс кадра «После»').selectOption('quarter-left');
+  await page.locator('#live-compare').tap();
+  await expect(page.locator('#series-pairs article h3')).toHaveText('Слева под 45°');
+  await expect(page.locator('#series-downloads [download="do-posle.jpg"]')).toBeVisible();
 });

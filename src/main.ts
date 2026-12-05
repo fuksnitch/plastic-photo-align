@@ -638,14 +638,23 @@ branding.subscribe(() => {
   invalidateExports();
   button('export').disabled = !crop || !!uncovered(pair, currentTransform(pair), crop).length;
 });
-const series = mountSeries(el('series-workspace'), syncClear, () => showWelcome(), branding);
+function openLive(start = true) {
+  el('welcome').hidden = true;
+  el('app-top').hidden = true;
+  el('app-workspace').hidden = true;
+  void live.open(start);
+}
+
+const series = mountSeries(el('series-workspace'), syncClear, () => showWelcome(), branding, () => openLive(false));
 const live = mountLiveCamera(el('live-workspace'), () => showWelcome('start-live'), plan => {
   series.setPlan(plan);
   openWorkspace(true);
-}, pair => {
+}, comparison => {
   openWorkspace(true);
-  series.loadCapturedPair(pair);
-}, series.hasContent);
+  series.loadCapturedSeries(comparison);
+}, series.hasContent, count => {
+  el('hint-live').textContent = count ? `Продолжить черновик · кадров: ${count}` : 'Снять серию «До» и «После» с направляющими';
+});
 function setWorkspace(showSeries: boolean) {
   showingSeries = showSeries;
   if (showSeries) brandEditor.close();
@@ -674,10 +683,7 @@ button('start-wide').addEventListener('click', () => {
   series.setPlan('wide');
   openWorkspace(true);
 });
-button('start-live').addEventListener('click', () => {
-  el('welcome').hidden = true;
-  live.open();
-});
+button('start-live').addEventListener('click', () => openLive());
 if (new URLSearchParams(location.search).get('mode') === 'pair') openWorkspace(false);
 
 button('mode-pair').addEventListener('click', () => setWorkspace(false));
@@ -687,7 +693,6 @@ button('clear').addEventListener('click', () => {
   revision++;
   releaseDetector?.();
   series.clear();
-  live.clear();
   slots.forEach((slot, i) => {
     slot.ticket++;
     release(slot.photo);

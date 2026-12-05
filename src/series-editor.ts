@@ -5,8 +5,9 @@ import { mountBrandEditor, type Branding } from './branding.ts';
 import { importPhoto, release } from './import-photo.ts';
 import { comparisonCrop, eyeView, operations, rhinoplastyFrontal, type Operation } from './profile.ts';
 import { paintFrame } from './render.ts';
-import { seriesViewFromYaw, seriesViewLabel, seriesViews, uniqueSeriesViews, viewsForOperation, type SeriesView } from './series.ts';
-import type { LivePair } from './live-camera.ts';
+import { seriesViewLabel, seriesViews, uniqueSeriesViews, viewsForOperation, type SeriesView } from './series.ts';
+import type { LiveComparison } from './live-series.ts';
+import { closeSeriesDetector, inspectSeriesPhoto, matchSeriesMarkers } from './series-analysis.ts';
 import { pairFraming, planLabels, type CapturePlan } from './framing.ts';
 import { matchFace } from './face-alignment.ts';
 import type { Detection } from './auto-landmarks.ts';
@@ -50,7 +51,11 @@ const markup = `
     <h2 id="series-title" tabindex="-1">Загрузите фото</h2>
     <button id="series-plan-switch" class="quiet" type="button" aria-label="Сменить план съёмки">${planLabels.wide}</button>
   </div>
-  <p class="profile-hint">Выберите одинаковое количество снимков «До» и «После». Порядок файлов свободный.</p>
+  <p id="series-upload-hint" class="profile-hint">Выберите одинаковое количество снимков «До» и «После». Порядок файлов свободный.</p>
+  <div id="series-live-notice" class="live-next" hidden>
+    <p id="series-live-summary" class="profile-hint"></p>
+    <button id="series-resume-live" class="quiet">К кадрам серии</button>
+  </div>
   <label class="series-operation" for="series-operation" id="series-operation-control" hidden>Операция для серии
     <select id="series-operation" aria-label="Операция для серии">${Object.entries(operations).map(([id, op]) => `<option value="${id}">${op.label}</option>`).join('')}</select>
   </label>
@@ -133,7 +138,7 @@ function makePair(
   return pair;
 }
 
-export function mountSeries(root: HTMLElement, onChange: () => void, changePlan: () => void, branding: Branding) {
+export function mountSeries(root: HTMLElement, onChange: () => void, changePlan: () => void, branding: Branding, resumeLive: () => void) {
   root.innerHTML = markup;
   const el = <T extends HTMLElement = HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!;
   const field = (id: string) => el<HTMLInputElement>(id);
@@ -151,8 +156,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   let editing = false;
   let pendingExport: ReturnType<typeof setTimeout> | null = null;
   let urls: string[] = [];
-  let closeModel: (() => void) | null = null;
-  let markers: typeof import('./auto-markers.ts') | null = null;
+
   const views = () => viewsForOperation(operation);
   const single = () => shots.every(group => group.length === 1);
   const singleConflict = () => Boolean(single() && shots[0][0].angle && shots[1][0].angle && shots[0][0].angle !== shots[1][0].angle);
@@ -353,7 +357,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
       if (current?.before === before && current.after === after && current.view === view) {
         pairs.set(id, current);
       } else {
-        const marker = markers?.matchMarkers(before.marker, after.marker, before.photo, after.photo, rhinoplastyFrontal.minAnchorDistance);
+        const marker = matchSeriesMarkers(before.marker, after.marker, before.photo, after.photo, rhinoplastyFrontal.minAnchorDistance);
         pairs.set(id, makePair(before, after, operation, view, plan, marker?.transform));
       }
     }
@@ -425,37 +429,21 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     onChange();
   }
 
-  async function classify(group: Shot[], isCurrent: () => boolean) {
-    try { markers ??= await import('./auto-markers.ts'); } catch { markers = null; }
-    let observer: Awaited<ReturnType<typeof import('./auto-landmarks.ts')['getDetector']>> | null = null;
+  async function classify(group: Shot[], isCurrent: () => boolean, selectedViews?: SeriesView[]) {
     const guesses: (SeriesView | null)[] = [];
     for (const shot of group) {
       await nextFrame();
       if (!isCurrent()) return;
-      shot.marker = null;
-      shot.face = null;
-      try { shot.marker = markers?.readMarkerPair(shot.photo) ?? null; } catch { /* Leave manual selection available. */ }
-      let guess = shot.marker?.view ?? null;
-      if (guess && !views().includes(guess)) guess = null;
-      if ((!guess || plan === 'close') && (operation === 'rhinoplasty' || operation === 'smas')) {
-        try {
-          if (!observer) {
-            const { getDetector, closeDetector } = await import('./auto-landmarks.ts');
-            if (!isCurrent()) return;
-            closeModel = closeDetector;
-            observer = await getDetector();
-            if (!isCurrent()) return;
-          }
-          shot.face = observer(shot.photo, 'any');
-          if (!guess && shot.face) guess = seriesViewFromYaw(shot.face.yaw);
-        } catch { /* Unsupported models do not prevent manual pairing. */ }
-      }
-      guesses.push(guess);
+      const info = await inspectSeriesPhoto(shot.photo, operation, plan, isCurrent);
+      if (!info || !isCurrent()) return;
+      shot.marker = info.marker;
+      shot.face = info.face;
+      guesses.push(info.angle);
     }
-    uniqueSeriesViews(guesses).forEach((view, i) => { group[i].angle = view; });
+    (selectedViews ?? uniqueSeriesViews(guesses)).forEach((view, i) => { group[i].angle = view; });
   }
 
-  async function load(group: number, files: File[], selectedView?: SeriesView) {
+  async function load(group: number, files: File[], selectedViews?: SeriesView[]) {
     const error = el(`series-error-${group}`);
     if (files.length > views().length) {
       error.textContent = `Для этой операции выберите до ${views().length} фото в каждой группе, по одному на ракурс.`;
@@ -478,9 +466,8 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
         next.push({ photo, angle: null, marker: null, face: null });
         if (!current()) return;
       }
-      await classify(next, current);
+      await classify(next, current, selectedViews);
       if (!current()) return;
-      if (selectedView && next.length === 1) next[0].angle = selectedView;
       shots[group].forEach(shot => release(shot.photo));
       shots[group] = next;
       used = true;
@@ -594,6 +581,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   });
 
   button('series-plan-switch').addEventListener('click', changePlan);
+  button('series-resume-live').addEventListener('click', resumeLive);
 
   button('series-edit').addEventListener('click', () => {
     editing = !editing;
@@ -611,7 +599,9 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     sideLabels.some((_, group) => el(`series-error-${group}`).textContent);
   function clear() {
     editing = false;
-    closeModel?.();
+    closeSeriesDetector();
+    el('series-live-notice').hidden = true;
+    el('series-upload-hint').hidden = false;
     for (const group of [0, 1]) {
       tickets[group]++;
       loading[group] = false;
@@ -640,13 +630,21 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     closeBrandEditor: brandEditor.close,
     setPlan,
     clear,
-    loadCapturedPair(pair: LivePair) {
+    loadCapturedSeries({ setup, pairs, missing, alternates }: LiveComparison) {
       clear();
-      operation = pair.operation;
+      operation = setup.operation;
       operationField.value = operation;
-      setPlan(pair.plan);
-      void load(0, [pair.before], pair.view);
-      void load(1, [pair.after], pair.view);
+      setPlan(setup.plan);
+      el('series-live-notice').hidden = false;
+      el('series-upload-hint').hidden = true;
+      el('series-live-summary').textContent = [
+        `Пар по ракурсам: ${pairs.length}.`,
+        missing ? `Кадров без пары: ${missing}.` : '',
+        alternates ? `Запасных кадров: ${alternates}.` : '',
+      ].filter(Boolean).join(' ');
+      const angles = pairs.map(pair => pair.view);
+      void load(0, pairs.map(pair => pair.before.file), angles);
+      void load(1, pairs.map(pair => pair.after.file), angles);
     },
   };
 }

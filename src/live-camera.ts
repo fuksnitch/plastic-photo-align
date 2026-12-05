@@ -1,22 +1,23 @@
 import { planLabels, type CapturePlan } from './framing.ts';
 import { importPhoto, release } from './import-photo.ts';
 import { drawCameraFrame, drawGuide, drawReferenceContour, guideHeight, guideWidth } from './live-guides.ts';
-import { operations, type Operation, type View } from './profile.ts';
+import { operations, type Operation } from './profile.ts';
+import { seriesViewLabel, viewsForOperation, type SeriesView } from './series.ts';
+import { createLiveDraft } from './live-draft.ts';
+import { matchLiveSeries, selectLiveShots, type LiveComparison, type LiveSetup, type LiveShot, type Stage } from './live-series.ts';
+import { inspectSeriesPhoto } from './series-analysis.ts';
 
 const stages = [
   { label: 'До', slug: 'do' },
   { label: 'После', slug: 'posle' },
 ] as const;
-type Stage = 0 | 1;
-type Shot = { file: File; url: string };
-export type LivePair = { before: File; after: File; operation: Operation; view: View['id']; plan: CapturePlan };
 
 const markup = `
 <section class="card live-card" aria-labelledby="live-title">
   <div class="section-head"><h2 id="live-title" tabindex="-1">Лайв-фото</h2><button id="live-back" class="quiet">На главную</button></div>
   <div class="profile-settings live-settings">
     <label>Операция<select id="live-operation">${Object.entries(operations).map(([id, op]) => `<option value="${id}">${op.label}</option>`).join('')}</select></label>
-    <label>Ракурс<select id="live-view"></select></label>
+    <label>Ракурс / подсказка<select id="live-view"></select></label>
     <label>Кадрирование<select id="live-plan">${Object.entries(planLabels).map(([id, label]) => `<option value="${id}"${id === 'wide' ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
   </div>
   <div class="segmented live-stages" role="group" aria-label="Какой кадр снимаем">
@@ -41,20 +42,19 @@ const markup = `
     <input id="live-reference" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.jpg,.jpeg,.png,.heic,.heif" hidden>
   </div>
   <p id="live-feedback" class="field-error" role="status"></p>
-  <div class="live-shots" id="live-shots" hidden>
-    ${stages.map(({ label }, i) => `<div id="live-shot-${i}" class="live-shot" hidden>
-      <img id="live-thumb-${i}" alt="Снимок «${label}»"><div><strong>${label}</strong>
-      <button id="live-share-${i}" class="quiet" aria-label="Поделиться фото «${label}»" hidden>Поделиться</button>
-      <a id="live-download-${i}" aria-label="Скачать фото «${label}» в JPEG">Скачать JPEG</a></div></div>`).join('')}
-  </div>
+  <p id="live-storage" class="profile-hint live-status" role="status"></p>
   <div class="live-actions live-next" id="live-next" hidden>
-    <button id="live-next-stage" class="primary" hidden>Перейти к «После»</button>
-    <button id="live-compare" class="primary" hidden>Сравнить снятую пару</button>
-    <button id="live-clear" class="quiet">Очистить кадры</button>
+    <button id="live-next-stage" class="quiet" hidden>Перейти к «После»</button>
+    <button id="live-compare" class="primary" hidden>Собрать коллажи</button>
   </div>
+  <p id="live-match-status" class="profile-hint live-status" role="status" hidden></p>
+  <details id="live-review" hidden><summary id="live-review-title">Кадры серии</summary>
+    <div class="live-shots" id="live-shots"></div>
+    <button id="live-clear" class="quiet">Удалить черновик</button>
+  </details>
 </section>`;
 
-function makeJpeg(source: CanvasImageSource, width: number, height: number, stage: Stage) {
+function makeJpeg(source: CanvasImageSource, width: number, height: number, name: string) {
   const frame = document.createElement('canvas');
   const units = Math.floor(Math.min(300, width / 4, height / 5));
   if (units < 1) throw new Error('Кадр ещё не готов. Попробуйте снова.');
@@ -64,10 +64,10 @@ function makeJpeg(source: CanvasImageSource, width: number, height: number, stag
   const jpeg = new Promise<File>((resolve, reject) => {
     frame.toBlob(blob => {
       if (!blob) reject(new Error('Не удалось подготовить JPEG.'));
-      else resolve(new File([blob], `${stages[stage].slug}-camera.jpg`, { type: 'image/jpeg' }));
+      else resolve(new File([blob], name, { type: 'image/jpeg' }));
     }, 'image/jpeg', .94);
   });
-  return { frame, jpeg };
+  return jpeg.finally(() => release(frame));
 }
 
 function cameraError(error: unknown) {
@@ -81,7 +81,7 @@ function cameraError(error: unknown) {
 }
 
 export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery: (plan: CapturePlan) => void,
-  onCompare: (pair: LivePair) => void, hasComparison: () => boolean) {
+  onCompare: (comparison: LiveComparison) => void, hasComparison: () => boolean, onDraft: (count: number) => void) {
   root.innerHTML = markup;
   const el = <T extends HTMLElement = HTMLElement>(id: string) => root.querySelector<T>(`#live-${id}`)!;
   const button = (id: string) => el<HTMLButtonElement>(id);
@@ -89,76 +89,197 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   const select = (id: string) => el<HTMLSelectElement>(id);
   const video = el<HTMLVideoElement>('video');
   const guide = el<HTMLCanvasElement>('guide');
-  const contour = document.createElement('canvas');
-  const shots: [Shot | null, Shot | null] = [null, null];
+  const review = el<HTMLDetailsElement>('review');
+  const draft = createLiveDraft();
+  const shots: LiveShot[] = [];
+  const stored = new Set<string>();
+  const urls = new Map<string, string>();
+  let setup: LiveSetup | null = null;
   let open = false;
   let running = false;
+  let starting = false;
   let stream: MediaStream | null = null;
   let cameraTicket = 0;
-  let shotTicket = 0;
   let busy = false;
+  let scanning = false;
   let stage: Stage = 0;
   let message = '';
+  let storageError = '';
+  let guideId: string | null = null;
+  let shotNumber = 0;
+  let reviewVersion = 0;
+  let shownVersion = -1;
   const operation = () => select('operation').value as Operation;
-  const view = () => select('view').value as View['id'];
+  const view = () => (select('view').value || null) as SeriesView | null;
   const plan = () => select('plan').value as CapturePlan;
+  const feedback = (message: string) => { el('feedback').textContent = message; };
+  const compare = () => setup ? matchLiveSeries(shots, setup) : null;
 
   function syncViews() {
-    select('view').replaceChildren(...operations[operation()].views.map(({ id, label }) => new Option(label, id)));
+    select('view').replaceChildren(new Option('Автоматически', ''),
+      ...operations[operation()].views.map(({ id, label }) => new Option(label, id)));
+  }
+
+  function urlFor(shot: LiveShot) {
+    let url = urls.get(shot.id);
+    if (!url) {
+      url = URL.createObjectURL(shot.file);
+      urls.set(shot.id, url);
+    }
+    return url;
+  }
+
+  function releaseUrl(id: string) {
+    const url = urls.get(id);
+    if (url) URL.revokeObjectURL(url);
+    urls.delete(id);
+  }
+
+  function referenceShot() {
+    if (stage !== 1) return null;
+    const selected = view();
+    if (selected) return selectLiveShots(shots, 0, operation()).get(selected) ?? null;
+    const before = shots.filter(shot => shot.stage === 0);
+    return before.length === 1 ? before[0] : null;
   }
 
   function paintGuide() {
-    const usesReference = stage === 1 && shots[0];
-    el('guide-kind').textContent = usesReference ? 'Контур кадра «До»' : 'Направляющие ракурса';
-    if (usesReference) {
-      const ctx = guide.getContext('2d')!;
-      ctx.clearRect(0, 0, guide.width, guide.height);
-      ctx.drawImage(contour, 0, 0);
-    } else {
-      drawGuide(guide, operation(), view(), plan());
+    if (!open) return;
+    const reference = referenceShot();
+    if (reference && guideId === reference.id) return;
+    guideId = reference?.id ?? null;
+    el('guide-kind').textContent = 'Направляющие ракурса';
+    drawGuide(guide, operation(), view() ?? 'frontal', plan());
+    if (!reference) return;
+    void importPhoto(reference.file, 500).then(photo => {
+      try {
+        if (guideId !== reference.id || !open) return;
+        drawReferenceContour(guide, photo);
+        el('guide-kind').textContent = 'Контур кадра «До»';
+      } finally { release(photo); }
+    }).catch(() => { /* The guides remain usable if the reference cannot be decoded. */ });
+  }
+
+  function shotCard(shot: LiveShot, selected: boolean, duplicate: boolean) {
+    const row = document.createElement('article');
+    row.className = 'live-shot';
+    row.dataset.stage = String(shot.stage);
+    const label = stages[shot.stage].label;
+    const image = document.createElement('img');
+    image.src = urlFor(shot);
+    image.alt = `Кадр «${label}»`;
+    image.loading = 'lazy';
+    const detail = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = duplicate && selected ? `«${label}» · для коллажа` : `«${label}»`;
+    const picker = document.createElement('select');
+    picker.setAttribute('aria-label', `Ракурс кадра «${label}»`);
+    picker.append(new Option(shot.scanned ? 'Укажите ракурс' : 'Определяем ракурс…', ''),
+      ...viewsForOperation(operation()).map(id => new Option(seriesViewLabel(operation(), id), id)));
+    picker.value = shot.angle ?? '';
+    picker.addEventListener('change', () => {
+      const angle = viewsForOperation(operation()).find(id => id === picker.value) ?? null;
+      void editShot(shot, { angle, scanned: true, preferredAt: 0 });
+    });
+    const download = document.createElement('a');
+    download.href = urlFor(shot);
+    download.download = shot.file.name;
+    download.textContent = 'Скачать JPEG';
+    const actions = document.createElement('div');
+    actions.className = 'live-shot-actions';
+    actions.append(download);
+    if (navigator.canShare?.({ files: [shot.file] })) {
+      const share = document.createElement('button');
+      share.textContent = 'Поделиться';
+      share.addEventListener('click', () => {
+        void navigator.share({ files: [shot.file], title: `Фото «${label}»` }).catch(error => {
+          if (error.name !== 'AbortError') feedback('Не удалось открыть меню сохранения. Можно скачать JPEG.');
+        });
+      });
+      actions.append(share);
+    }
+    if (duplicate && !selected) {
+      const use = document.createElement('button');
+      use.textContent = 'Выбрать для коллажа';
+      use.addEventListener('click', () => void editShot(shot, { preferredAt: Date.now() }));
+      actions.append(use);
+    }
+    const remove = document.createElement('button');
+    remove.textContent = 'Удалить кадр';
+    remove.addEventListener('click', () => void removeShot(shot));
+    actions.append(remove);
+    detail.append(title, picker, actions);
+    row.append(image, detail);
+    return row;
+  }
+
+  function renderShots() {
+    if (!open || !review.open || shownVersion === reviewVersion) return;
+    shownVersion = reviewVersion;
+    const area = el('shots');
+    area.replaceChildren();
+    for (const next of [0, 1] as const) {
+      const selected = selectLiveShots(shots, next, operation());
+      const group = shots.filter(shot => shot.stage === next);
+      const totals = new Map<SeriesView, number>();
+      for (const { angle } of group) if (angle) totals.set(angle, (totals.get(angle) ?? 0) + 1);
+      for (const shot of group) {
+        area.append(shotCard(shot, !!shot.angle && selected.get(shot.angle)?.id === shot.id,
+          !!shot.angle && (totals.get(shot.angle) ?? 0) > 1));
+      }
     }
   }
 
   function render() {
-    el('frame').hidden = !running;
+    const some = shots.length > 0;
+    const before = shots.filter(shot => shot.stage === 0).length;
+    const after = shots.length - before;
+    const pending = shots.filter(shot => !shot.scanned).length;
+    const result = compare();
+    el('frame').hidden = !stream;
     el('capture-actions').hidden = !running;
-    el('retry-actions').hidden = running || !message;
+    el('retry-actions').hidden = starting || running || !message;
     el('reference-actions').hidden = stage !== 1;
-    el('status').textContent = message || (stage === 1 && shots[0] ?
-      'Совместите видимые ориентиры с контуром кадра «До».' : 'Расположите лицо или нужную область по направляющим.');
-    const some = shots.some(Boolean);
-    for (const field of ['operation', 'view', 'plan']) select(field).disabled = some || busy;
-    stages.forEach(({ label }, i) => {
+    const chosen = view();
+    el('status').textContent = message || (referenceShot() ? 'Совместите ориентиры с контуром кадра «До».' :
+      chosen ? `Следующий кадр будет отмечен как «${seriesViewLabel(operation(), chosen)}».` :
+        'Снимайте ракурсы в любом порядке. Если ракурс сложный, выберите его в подсказке.');
+    select('operation').disabled = some || busy;
+    select('plan').disabled = some || busy;
+    select('view').disabled = busy;
+    [before, after].forEach((count, i) => {
+      button(`stage-${i}`).textContent = `${stages[i].label}${count ? ` · ${count}` : ''}`;
       button(`stage-${i}`).setAttribute('aria-pressed', String(i === stage));
       button(`stage-${i}`).disabled = busy;
-      const shot = shots[i];
-      el(`shot-${i}`).hidden = !shot;
-      if (!shot) {
-        el(`thumb-${i}`).removeAttribute('src');
-        el(`download-${i}`).removeAttribute('href');
-        return;
-      }
-      el<HTMLImageElement>(`thumb-${i}`).src = shot.url;
-      const download = el<HTMLAnchorElement>(`download-${i}`);
-      download.href = shot.url;
-      download.download = shot.file.name;
-      button(`share-${i}`).hidden = !navigator.canShare?.({ files: [shot.file] });
-      button(`share-${i}`).textContent = `Поделиться «${label}»`;
     });
-    button('capture').textContent = `${shots[stage] ? 'Переснять' : 'Снять фото'} «${stages[stage].label}»`;
+    button('capture').textContent = `Снять фото «${stages[stage].label}»`;
     button('capture').disabled = busy || !running;
     button('load-reference').disabled = busy;
-    button('next-stage').hidden = stage !== 0 || !shots[0] || !!shots[1];
-    button('compare').hidden = !shots[0] || !shots[1];
-    button('compare').disabled = busy;
-    button('compare').textContent = hasComparison() ? 'Заменить текущее сравнение' : 'Сравнить снятую пару';
-    el('shots').hidden = !some;
+    button('next-stage').hidden = stage !== 0 || !before;
+    button('compare').hidden = !before || !after;
+    button('compare').disabled = busy || !!pending || !result?.pairs.length;
+    button('compare').textContent = hasComparison() ? 'Пересобрать коллажи' : 'Собрать коллажи';
+    button('clear').disabled = busy;
     el('next').hidden = !some;
+    review.hidden = !some;
+    el('review-title').textContent = `Кадры серии · ${shots.length}`;
+    el('storage').textContent = storageError || (some ? 'Черновик сохранён в этом браузере и останется после закрытия вкладки.' :
+      'Кадры серии сохраняются в черновике в этом браузере. Его можно удалить после экспорта.');
+    const matchStatus = el('match-status');
+    matchStatus.hidden = !some;
+    const unknown = shots.filter(shot => shot.scanned && !shot.angle).length;
+    matchStatus.textContent = pending ? `Определяем ракурсы · ${pending}` : before && after ?
+      [`Пар готово: ${result?.pairs.length ?? 0}.`, result?.missing ? `Кадров без пары: ${result.missing}.` : '',
+        result?.alternates ? `Запасных кадров: ${result.alternates}.` : '', unknown ? 'Укажите неизвестные ракурсы в «Кадрах серии».' : ''].filter(Boolean).join(' ') :
+      unknown ? 'Укажите неизвестные ракурсы в «Кадрах серии».' : before ? 'Можно закрыть вкладку и вернуться к съёмке «После» позже.' : 'Добавьте кадры «До».';
+    onDraft(shots.length);
+    renderShots();
     paintGuide();
   }
 
   function stopCamera() {
     cameraTicket++;
+    starting = false;
     running = false;
     stream?.getTracks().forEach(track => track.stop());
     stream = null;
@@ -173,9 +294,9 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       render();
       return;
     }
-    message = '';
+    starting = true;
+    message = 'Ожидаем доступ к камере…';
     render();
-    el('status').textContent = 'Ожидаем доступ к камере…';
     try {
       const next = await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -197,7 +318,9 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       video.srcObject = next;
       await video.play();
       if (ticket !== cameraTicket) return;
+      starting = false;
       running = true;
+      message = '';
     } catch (error) {
       if (ticket !== cameraTicket) return;
       stopCamera();
@@ -208,102 +331,150 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
 
   function pickStage(next: Stage) {
     stage = next;
-    el('feedback').textContent = '';
+    feedback('');
     render();
   }
 
-  function replaceShot(next: Stage, file: File) {
-    const previous = shots[next];
-    if (previous) URL.revokeObjectURL(previous.url);
-    shots[next] = { file, url: URL.createObjectURL(file) };
-  }
-
-  async function saveShot(next: Stage, source: () => Promise<ReturnType<typeof makeJpeg>>) {
-    if (busy) return;
-    const ticket = ++shotTicket;
-    busy = true;
-    el('feedback').textContent = '';
-    render();
+  async function scanPending() {
+    if (scanning) return;
+    scanning = true;
     try {
-      const { frame, jpeg } = await source();
-      try {
-        const file = await jpeg;
-        if (ticket !== shotTicket) return;
-        if (next === 0) {
-          contour.width = guideWidth;
-          contour.height = guideHeight;
-          drawReferenceContour(contour, frame);
+      for (let shot = shots.find(entry => !entry.scanned); shot && setup; shot = shots.find(entry => !entry.scanned)) {
+        const currentSetup = setup;
+        const current = () => setup === currentSetup && shots.includes(shot!) && !shot!.scanned;
+        let angle: SeriesView | null = null;
+        try {
+          const photo = await importPhoto(shot.file, 1000);
+          try {
+            if (current()) angle = (await inspectSeriesPhoto(photo, currentSetup.operation, currentSetup.plan, current))?.angle ?? null;
+          } finally { release(photo); }
+        } catch { /* The user can assign the angle manually. */ }
+        if (!current()) continue;
+        Object.assign(shot, { angle, scanned: true });
+        if (stored.has(shot.id)) {
+          try { await draft.update(currentSetup, shot); }
+          catch { storageError = 'Не удалось сохранить распознанный ракурс. Кадр остаётся в черновике.'; }
         }
-        replaceShot(next, file);
-      } finally {
-        release(frame);
-      }
-    } catch (error) {
-      if (ticket === shotTicket) el('feedback').textContent = error instanceof Error ? error.message : 'Не удалось сохранить кадр.';
-    } finally {
-      if (ticket === shotTicket) {
-        busy = false;
+        reviewVersion++;
         render();
       }
+    } finally { scanning = false; }
+  }
+
+  async function saveShot(next: Stage, source: (name: string) => Promise<File>) {
+    if (busy) return;
+    busy = true;
+    feedback('');
+    render();
+    try {
+      const chosen = view();
+      const currentSetup = setup ?? { id: crypto.randomUUID(), operation: operation(), plan: plan() };
+      const file = await source(`${stages[next].slug}-${++shotNumber}.jpg`);
+      const shot: LiveShot = { id: crypto.randomUUID(), stage: next, file, angle: chosen, scanned: !!chosen,
+        takenAt: Date.now(), preferredAt: 0 };
+      try {
+        await draft.append(currentSetup, shot);
+        stored.add(shot.id);
+        if (stored.size === shots.length + 1) storageError = '';
+      } catch {
+        storageError = 'Этот кадр остался только во вкладке. Хранилище недоступно, заполнено или черновик изменён в другой вкладке. Скачайте важные кадры перед выходом.';
+      }
+      setup = currentSetup;
+      shots.push(shot);
+      reviewVersion++;
+      void scanPending();
+    } catch (error) {
+      feedback(error instanceof Error ? error.message : 'Не удалось сохранить кадр.');
+    } finally {
+      busy = false;
+      render();
     }
   }
 
-  function clearShots() {
-    shotTicket++;
-    busy = false;
-    for (const shot of shots) if (shot) URL.revokeObjectURL(shot.url);
-    shots[0] = shots[1] = null;
-    release(contour);
-    pickStage(0);
+  async function editShot(shot: LiveShot, changes: Partial<Pick<LiveShot, 'angle' | 'scanned' | 'preferredAt'>>) {
+    if (!setup || busy) return;
+    // Apply the manual choice before awaiting storage so a pending detector cannot overwrite it.
+    Object.assign(shot, changes);
+    reviewVersion++;
+    render();
+    if (!stored.has(shot.id)) return;
+    try { await draft.update(setup, shot); }
+    catch { storageError = 'Не удалось сохранить изменения в черновике.'; render(); }
+  }
+
+  async function removeShot(shot: LiveShot) {
+    if (!setup || busy) return;
+    busy = true;
+    try {
+      if (stored.has(shot.id)) await draft.remove(setup, shot, stored.size === 1);
+      stored.delete(shot.id);
+      shots.splice(shots.indexOf(shot), 1);
+      releaseUrl(shot.id);
+      if (!shots.length) resetShots();
+      reviewVersion++;
+    } catch { feedback('Не удалось удалить кадр из черновика. Попробуйте ещё раз.'); }
+    finally { busy = false; render(); }
+  }
+
+  function resetShots() {
+    for (const shot of shots) releaseUrl(shot.id);
+    shots.length = 0;
+    stored.clear();
+    setup = null;
+    stage = 0;
+    shotNumber = 0;
+    storageError = '';
+    review.open = false;
+    el('shots').replaceChildren();
+    feedback('');
+  }
+
+  async function clearShots() {
+    if (!setup || busy) return;
+    busy = true;
+    try {
+      if (stored.size) await draft.clear(setup);
+      resetShots();
+      reviewVersion++;
+    } catch { feedback('Не удалось удалить черновик. Попробуйте ещё раз.'); }
+    finally { busy = false; render(); }
   }
 
   el('back').addEventListener('click', onBack);
   el('gallery').addEventListener('click', () => onGallery(plan()));
   el('retry').addEventListener('click', () => void startCamera());
-  el('clear').addEventListener('click', clearShots);
+  el('clear').addEventListener('click', () => void clearShots());
   el('next-stage').addEventListener('click', () => {
     pickStage(1);
     button('stage-1').focus();
   });
-  select('operation').addEventListener('change', () => { syncViews(); paintGuide(); });
-  select('view').addEventListener('change', paintGuide);
+  select('operation').addEventListener('change', () => { syncViews(); render(); });
+  select('view').addEventListener('change', render);
   select('plan').addEventListener('change', paintGuide);
+  review.addEventListener('toggle', renderShots);
   input('opacity').addEventListener('input', () => { guide.style.opacity = String(input('opacity').valueAsNumber / 100); });
   el('load-reference').addEventListener('click', () => input('reference').click());
   input('reference').addEventListener('change', () => {
     const file = input('reference').files?.[0];
     input('reference').value = '';
     if (!file) return;
-    void saveShot(0, async () => {
+    void saveShot(0, async name => {
       const photo = await importPhoto(file, 1500);
-      try { return makeJpeg(photo, photo.width, photo.height, 0); }
+      try { return await makeJpeg(photo, photo.width, photo.height, name); }
       finally { release(photo); }
     });
   });
   el('capture').addEventListener('click', () => {
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
-      el('feedback').textContent = 'Кадр ещё не готов. Попробуйте снова.';
+      feedback('Кадр ещё не готов. Попробуйте снова.');
       return;
     }
-    void saveShot(stage, async () => makeJpeg(video, video.videoWidth, video.videoHeight, stage));
+    void saveShot(stage, name => makeJpeg(video, video.videoWidth, video.videoHeight, name));
   });
-  stages.forEach(({ label }, i) => {
-    el(`stage-${i}`).addEventListener('click', () => pickStage(i as Stage));
-    el(`share-${i}`).addEventListener('click', async () => {
-      const shot = shots[i];
-      if (!shot) return;
-      try {
-        await navigator.share({ files: [shot.file], title: `Фото «${label}»` });
-      } catch (error) {
-        if (!(error instanceof DOMException && error.name === 'AbortError')) {
-          el('feedback').textContent = 'Не удалось открыть меню сохранения. Можно скачать JPEG.';
-        }
-      }
-    });
-  });
+  stages.forEach((_, i) => el(`stage-${i}`).addEventListener('click', () => pickStage(i as Stage)));
   el('compare').addEventListener('click', () => {
-    const [before, after] = shots;
-    if (before && after) onCompare({ before: before.file, after: after.file, operation: operation(), view: view(), plan: plan() });
+    const result = compare();
+    if (result?.pairs.length) onCompare(result);
   });
 
   function suspend() {
@@ -316,21 +487,42 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   document.addEventListener('visibilitychange', () => { if (document.hidden) suspend(); });
   syncViews();
   guide.style.opacity = String(input('opacity').valueAsNumber / 100);
+  const ready = draft.read().then(saved => {
+    if (!saved.setup || !saved.shots.length) return;
+    setup = saved.setup;
+    shots.push(...saved.shots);
+    for (const shot of shots) stored.add(shot.id);
+    shotNumber = shots.reduce((last, shot) => Math.max(last, Number(shot.file.name.match(/-(\d+)\.jpg$/)?.[1] ?? 0)), 0);
+    select('operation').value = setup.operation;
+    select('plan').value = setup.plan;
+    syncViews();
+    if (shots.some(shot => shot.stage === 0)) stage = 1;
+  }).catch(() => {
+    storageError = 'Хранилище черновика недоступно. Скачайте кадры перед закрытием вкладки.';
+  }).finally(render);
   return {
-    open() {
+    async open(start = true) {
       open = true;
       root.hidden = false;
       el('title').focus();
-      void startCamera();
+      await ready;
+      if (!open) return;
+      if (start && shots.some(shot => shot.stage === 0)) stage = 1;
+      render();
+      void scanPending();
+      if (start) void startCamera();
+      else {
+        review.open = true;
+        message = 'Включите камеру, чтобы продолжить съёмку.';
+        render();
+      }
     },
     close() {
       if (!open) return;
       open = false;
       stopCamera();
-      shotTicket++;
-      busy = false;
+      guideId = null;
       root.hidden = true;
     },
-    clear: clearShots,
   };
 }

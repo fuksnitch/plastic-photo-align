@@ -247,3 +247,13 @@ input[type=range] { display: block; width: 100%; height: 33px; margin: 0; accent
   .live-settings { grid-template-columns: .98fr 1.27fr .95fr; }
   .live-settings label:last-child { grid-column: auto; }
 }
+
+.live-shots { margin-block: .6rem; }
+.live-shot select {
+  width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: .6rem;
+  background: #fff; color: var(--ink); font-size: 1rem;
+}
+.live-shot .live-shot-actions { gap: .22rem; }
+.live-shot-actions a { min-height: 34px; }
+.live-shot-actions button { text-align: left; }
+#series-live-notice .profile-hint { margin-bottom: .4rem; }
