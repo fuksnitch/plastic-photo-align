@@ -1,0 +1,499 @@
+import './style.css';
+import { template } from './editor-template.ts';
+import { importPhoto, release } from './import-photo.ts';
+import { paintFrame } from './render.ts';
+import { exportJpegs, type Jpegs } from './export-jpeg.ts';
+import {
+  adjust, center, centeredFit, clamp, covers, cropAt, distance, identity, initialCrop, map, neutral, solve,
+  type Adjustment, type Anchors, type Point, type Rect, type Transform,
+} from './alignment.ts';
+import { rhinoplastyFrontal as profile } from './profile.ts';
+import type { Detection } from './auto-landmarks.ts';
+
+document.querySelector('#app')!.innerHTML = template;
+const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const input = (id: string) => el<HTMLInputElement>(id);
+const button = (id: string) => el<HTMLButtonElement>(id);
+const canvas = (id: string) => el<HTMLCanvasElement>(id);
+const detail = (id: string) => el<HTMLDetailsElement>(id);
+
+type Slot = {
+  photo: HTMLCanvasElement | null;
+  anchors: Anchors;
+  active: number;
+  ticket: number;
+  loading: boolean;
+};
+const makeSlot = (): Slot => ({ photo: null, anchors: [null, null], active: 0, ticket: 0, loading: false });
+const slots = [makeSlot(), makeSlot()];
+const names = ['До', 'После'];
+let revision = 0;
+let exportRevision = 0;
+let urls: string[] = [];
+let exporting = false;
+let waitingForModel = false;
+let faceBounds: [Rect | null, Rect | null] = [null, null];
+let releaseDetector: (() => void) | null = null;
+let crop: Rect | null = null;
+let cropEdited = false;
+let adjustment: Adjustment = { ...neutral };
+let overlay = false;
+let changedPoints = false;
+
+function photos() {
+  const [before, after] = slots.map(slot => slot.photo);
+  return before && after ? { before, after } : null;
+}
+
+function anchorTransform(pair: NonNullable<ReturnType<typeof photos>>) {
+  const { before, after } = pair;
+  const solved = solve(slots[0].anchors, slots[1].anchors, before, after, profile.minAnchorDistance);
+  if (!solved) return null;
+  const scaleRatio = Math.hypot(solved.a, solved.b) / centeredFit(before, after).a;
+  return scaleRatio >= 0.2 && scaleRatio <= 5 ? solved : null;
+}
+
+function currentTransform(pair: NonNullable<ReturnType<typeof photos>>) {
+  const { before, after } = pair;
+  const base = anchorTransform(pair) ?? centeredFit(before, after);
+  const pivot = { x: before.width / 2, y: before.height / 2 };
+  return adjust(base, adjustment, pivot);
+}
+
+function invalidateExports() {
+  exportRevision++;
+  exporting = false;
+  urls.forEach(url => URL.revokeObjectURL(url));
+  urls = [];
+  el('downloads').replaceChildren();
+  el('downloads').hidden = true;
+  el('export-status').textContent = '';
+}
+
+function fittedCrop() {
+  const pair = photos();
+  if (!pair) return;
+  const transform = currentTransform(pair);
+  const points = faceBounds.flatMap((bounds, i) => {
+    if (!bounds) return [];
+    const { x, y, width, height } = bounds;
+    const position = i === 0 ? identity : transform;
+    return [map(position, { x, y }), map(position, { x: x + width, y }),
+      map(position, { x, y: y + height }), map(position, { x: x + width, y: y + height })];
+  });
+  let face: Rect | null = null;
+  if (points.length) {
+    const xs = points.map(p => p.x);
+    const ys = points.map(p => p.y);
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    face = { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+  }
+  crop = initialCrop(pair.before, pair.after, transform, profile.crop.aspect, face, profile.crop.facePadding);
+}
+
+const number = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 });
+const cropped = ['crop-x', 'crop-y', 'crop-size'];
+const manual = ['shift-x', 'shift-y', 'angle', 'scale'];
+
+function showSlider(id: string, value: number, unit = '%') {
+  input(id).value = String(value);
+  el(`${id}-value`).textContent = `${number.format(value)}${unit}`;
+}
+
+function syncCropControls(before: HTMLCanvasElement, bounds: Rect) {
+  const midpoint = center(bounds);
+  showSlider('crop-x', midpoint.x / before.width * 100);
+  showSlider('crop-y', midpoint.y / before.height * 100);
+  showSlider('crop-size', bounds.width / Math.min(before.width, before.height * profile.crop.aspect) * 100);
+}
+
+function syncManualControls() {
+  const before = slots[0].photo;
+  showSlider('shift-x', before ? adjustment.x / before.width * 100 : 0);
+  showSlider('shift-y', before ? adjustment.y / before.height * 100 : 0);
+  showSlider('angle', adjustment.angle, '°');
+  showSlider('scale', adjustment.scale * 100);
+}
+
+function uncovered(pair: NonNullable<ReturnType<typeof photos>>, transform: Transform, bounds: Rect) {
+  return [
+    covers(pair.before, identity, bounds) ? '' : '«До»',
+    covers(pair.after, transform, bounds) ? '' : '«После»',
+  ].filter(Boolean);
+}
+
+function renderPreview() {
+  const pair = photos();
+  const ready = Boolean(pair && crop);
+  el('editor').hidden = el('save').hidden = !ready;
+  button('clear').disabled = !slots.some(slot => slot.photo || slot.loading) &&
+    !slots.some((_, i) => el(`import-message-${i}`).textContent);
+  if (!pair || !crop) return;
+
+  const transform = currentTransform(pair);
+  const destinations = [canvas('frame-0'), canvas('frame-1')];
+  destinations.forEach(target => { if (!target.width) { target.width = 480; target.height = 600; } });
+  paintFrame(destinations[0], pair.before, crop);
+  paintFrame(destinations[1], pair.after, crop, transform);
+  syncCropControls(pair.before, crop);
+
+  const missing = uncovered(pair, transform, crop);
+  const warning = el('crop-warning');
+  warning.hidden = !missing.length;
+  const message = missing.length ? `Обрезка выходит за границы фото ${missing.join(' и ')}. Откройте «Изменить обрезку» и сдвиньте или уменьшите её.` : '';
+  if (warning.textContent !== message) warning.textContent = message;
+  button('export').disabled = !!missing.length || exporting;
+
+  const points = el('points-status');
+  const allPlaced = slots.every(slot => slot.anchors.every(Boolean));
+  const pointsMessage = allPlaced && !anchorTransform(pair)
+    ? 'Проверьте стороны и расстояние между точками. Поставьте их дальше друг от друга или используйте ручную подгонку.' : '';
+  if (points.textContent !== pointsMessage) points.textContent = pointsMessage;
+}
+
+function paintSource(i: number) {
+  const slot = slots[i];
+  const photo = slot.photo;
+  const thumb = canvas(`thumb-${i}`);
+  const pointImage = canvas(`points-${i}`);
+  thumb.hidden = !photo;
+  el(`empty-${i}`).hidden = !!photo;
+  el(`slot-action-${i}`).textContent = photo ? 'Заменить фото' : 'Выбрать фото';
+  if (!photo) {
+    [thumb, pointImage].forEach(release);
+    showPoints(i);
+    return;
+  }
+  const scale = Math.min(1, 680 / Math.max(photo.width, photo.height));
+  pointImage.width = Math.max(1, Math.round(photo.width * scale));
+  pointImage.height = Math.max(1, Math.round(photo.height * scale));
+  pointImage.getContext('2d')!.drawImage(photo, 0, 0, pointImage.width, pointImage.height);
+  thumb.width = 320;
+  thumb.height = 240;
+  const fit = Math.min(thumb.width / photo.width, thumb.height / photo.height);
+  const width = photo.width * fit;
+  const height = photo.height * fit;
+  thumb.getContext('2d')!.drawImage(photo, (thumb.width - width) / 2, (thumb.height - height) / 2, width, height);
+  showPoints(i);
+}
+
+function showPoints(i: number) {
+  const { anchors, active, photo } = slots[i];
+  anchors.forEach((point, j) => {
+    const pin = el(`pin-${i}-${j}`);
+    pin.hidden = !point || !photo;
+    if (point && photo) {
+      pin.style.left = `${point.x / photo.width * 100}%`;
+      pin.style.top = `${point.y / photo.height * 100}%`;
+    }
+    button(`select-${i}-${j}`).setAttribute('aria-pressed', String(active === j));
+    button(`reset-${i}-${j}`).disabled = !point;
+  });
+}
+
+function autoStatus(text: string) {
+  el('auto-status').textContent = text;
+}
+
+async function propose(rev: number) {
+  const pair = photos();
+  if (!pair) return;
+  waitingForModel = true;
+  autoStatus('Ищем внешние уголки глаз… Можно сразу подогнать кадры вручную.');
+  // Allow a paint before the synchronous inference runs.
+  const nextFrame = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  try {
+    const { getDetector, closeDetector } = await import('./auto-landmarks.ts');
+    if (rev !== revision || !waitingForModel) return;
+    releaseDetector = closeDetector;
+    const detect = await getDetector();
+    await nextFrame();
+    if (rev !== revision || !waitingForModel) return;
+    const findings: [Detection | null, Detection | null] = [detect(pair.before), detect(pair.after)];
+    waitingForModel = false;
+    findings.forEach((result, i) => { if (result) slots[i].anchors = result.anchors; });
+    faceBounds = [findings[0]?.face ?? null, findings[1]?.face ?? null];
+    if (anchorTransform(pair)) autoStatus('Предложено выравнивание по внешним уголкам глаз. Проверьте пару.');
+    else autoStatus('Не удалось подобрать надёжные опоры для пары. Поправьте точки или подгоните «После» вручную.');
+    if (!cropEdited) fittedCrop();
+    slots.forEach((_, i) => showPoints(i));
+    invalidateExports();
+    renderPreview();
+  } catch {
+    if (rev !== revision || !waitingForModel) return;
+    waitingForModel = false;
+    autoStatus('Авторазметка недоступна. Поставьте точки или подгоните «После» вручную.');
+  }
+}
+
+function setOverlay(enabled: boolean) {
+  overlay = enabled;
+  el('preview').classList.toggle('overlay', overlay);
+  el('opacity-control').hidden = !overlay;
+  button('side').setAttribute('aria-pressed', String(!overlay));
+  button('overlay').setAttribute('aria-pressed', String(overlay));
+}
+
+function resetPairSettings() {
+  waitingForModel = false;
+  changedPoints = false;
+  cropEdited = false;
+  crop = null;
+  faceBounds = [null, null];
+  adjustment = { ...neutral };
+  slots.forEach(slot => { slot.anchors = [null, null]; slot.active = 0; });
+  ['points', 'manual', 'crop'].forEach(id => { detail(id).open = false; });
+  setOverlay(false);
+  showSlider('opacity', 50);
+  canvas('frame-1').style.removeProperty('--opacity');
+  syncManualControls();
+  invalidateExports();
+}
+
+async function load(i: number, file: File) {
+  const slot = slots[i];
+  const ticket = ++slot.ticket;
+  slot.loading = true;
+  el(`import-message-${i}`).textContent = 'Открываем фото…';
+  renderPreview();
+  try {
+    const photo = await importPhoto(file);
+    if (ticket !== slot.ticket) { release(photo); return; }
+    const rev = ++revision;
+    release(slot.photo);
+    slot.photo = photo;
+    el(`import-message-${i}`).textContent = '';
+    resetPairSettings();
+    slots.forEach((_, index) => paintSource(index));
+    fittedCrop();
+    if (photos()) void propose(rev);
+  } catch (error) {
+    if (ticket === slot.ticket) {
+      const message = error instanceof Error ? error.message : 'Не удалось открыть фото.';
+      el(`import-message-${i}`).textContent = slot.photo ? `${message} Предыдущее фото осталось в слоте.` : message;
+    }
+  } finally {
+    if (ticket === slot.ticket) {
+      slot.loading = false;
+      renderPreview();
+    }
+  }
+}
+
+function finishManualMode(message: string) {
+  waitingForModel = false;
+  autoStatus(message);
+}
+
+function setAnchor(i: number, j: number, point: Point | null) {
+  if (!slots[i].photo) return;
+  slots[i].anchors[j] = point;
+  changedPoints = true;
+  finishManualMode('Точки отредактированы вручную. Проверьте пару.');
+  showPoints(i);
+  const pair = photos();
+  if (!cropEdited && pair && anchorTransform(pair)) fittedCrop();
+  invalidateExports();
+  renderPreview();
+}
+
+slots.forEach((slot, i) => {
+  const chooser = input(`photo-${i}`);
+  chooser.addEventListener('change', () => {
+    const file = chooser.files?.[0];
+    chooser.value = '';
+    if (file) void load(i, file);
+  });
+
+  const target = el(`point-image-${i}`);
+  let drag: { pointer: number; index: number; offset: Point } | null = null;
+  const location = ({ clientX, clientY }: PointerEvent): Point => {
+    const bounds = target.getBoundingClientRect();
+    const photo = slot.photo!;
+    return {
+      x: clamp((clientX - bounds.left) / bounds.width, 0, 1) * photo.width,
+      y: clamp((clientY - bounds.top) / bounds.height, 0, 1) * photo.height,
+    };
+  };
+  target.addEventListener('pointerdown', event => {
+    if (!slot.photo || !event.isPrimary || event.button !== 0) return;
+    const point = location(event);
+    const touchRadius = slot.photo.width / target.clientWidth * 17;
+    const hit = slot.anchors.findIndex(p => p !== null && distance(point, p) <= touchRadius);
+    const index = hit >= 0 ? hit : slot.active;
+    const anchor = hit >= 0 ? slot.anchors[index] : null;
+    const offset = anchor ? { x: anchor.x - point.x, y: anchor.y - point.y } : { x: 0, y: 0 };
+    drag = { pointer: event.pointerId, index, offset };
+    slot.active = index;
+    target.setPointerCapture(event.pointerId);
+    if (anchor) showPoints(i);
+    else setAnchor(i, index, point);
+  });
+  target.addEventListener('pointermove', event => {
+    if (!slot.photo || drag?.pointer !== event.pointerId) return;
+    const point = location(event);
+    setAnchor(i, drag.index, {
+      x: clamp(point.x + drag.offset.x, 0, slot.photo.width),
+      y: clamp(point.y + drag.offset.y, 0, slot.photo.height),
+    });
+  });
+  target.addEventListener('pointerup', event => {
+    if (drag?.pointer !== event.pointerId) return;
+    const next = slot.anchors.findIndex(point => !point);
+    if (next >= 0) { slot.active = next; showPoints(i); }
+    drag = null;
+  });
+  target.addEventListener('lostpointercapture', () => { drag = null; });
+  target.addEventListener('keydown', event => {
+    const photo = slot.photo;
+    if (!photo || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    const point = slot.anchors[slot.active] ?? { x: photo.width / 2, y: photo.height / 2 };
+    const step = photo.width / target.clientWidth * (event.shiftKey ? 8 : 1);
+    const x = point.x + (event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0);
+    const y = point.y + (event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0);
+    setAnchor(i, slot.active, { x: clamp(x, 0, photo.width), y: clamp(y, 0, photo.height) });
+  });
+  profile.anchors.forEach((_, j) => {
+    button(`select-${i}-${j}`).addEventListener('click', () => {
+      slot.active = j;
+      showPoints(i);
+      target.focus({ preventScroll: true });
+    });
+    button(`reset-${i}-${j}`).addEventListener('click', () => {
+      slot.active = j;
+      setAnchor(i, j, null);
+      target.focus({ preventScroll: true });
+    });
+  });
+});
+
+button('side').addEventListener('click', () => setOverlay(false));
+button('overlay').addEventListener('click', () => setOverlay(true));
+input('opacity').addEventListener('input', () => {
+  const value = input('opacity').valueAsNumber;
+  canvas('frame-1').style.setProperty('--opacity', String(1 - value / 100));
+  showSlider('opacity', value);
+});
+
+function changeAdjustment(next: Adjustment) {
+  adjustment = next;
+  finishManualMode(changedPoints ? 'Точки и подгонка отредактированы вручную. Проверьте пару.' :
+    'Ручная подгонка применена. Проверьте пару.');
+  syncManualControls();
+  invalidateExports();
+  renderPreview();
+}
+
+manual.forEach(id => input(id).addEventListener('input', () => {
+  const before = slots[0].photo;
+  if (!before) return;
+  changeAdjustment({
+    x: input('shift-x').valueAsNumber / 100 * before.width,
+    y: input('shift-y').valueAsNumber / 100 * before.height,
+    angle: input('angle').valueAsNumber,
+    scale: input('scale').valueAsNumber / 100,
+  });
+}));
+button('reset-manual').addEventListener('click', () => changeAdjustment({ ...neutral }));
+
+// Update only the edited dimension, preserving the other exact crop coordinates.
+cropped.forEach(id => input(id).addEventListener('input', () => {
+  const before = slots[0].photo;
+  if (!before || !crop) return;
+  const midpoint = center(crop);
+  const value = input(id).valueAsNumber / 100;
+  if (id === 'crop-x') midpoint.x = value * before.width;
+  if (id === 'crop-y') midpoint.y = value * before.height;
+  const width = id === 'crop-size' ? value * Math.min(before.width, before.height * profile.crop.aspect) : crop.width;
+  crop = cropAt(midpoint, width, profile.crop.aspect);
+  cropEdited = true;
+  invalidateExports();
+  renderPreview();
+}));
+button('refit-crop').addEventListener('click', () => {
+  cropEdited = false;
+  fittedCrop();
+  invalidateExports();
+  renderPreview();
+});
+
+function showDownloads(jpegs: Jpegs, rev: number) {
+  const area = el('downloads');
+  area.replaceChildren();
+  const entries = [[jpegs.pair, 'Пара «До / После»'], [jpegs.before, 'До'], [jpegs.after, 'После']] as const;
+  for (const [file, label] of entries) {
+    const row = document.createElement('div');
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(file);
+    urls.push(url);
+    link.href = url;
+    link.download = file.name;
+    link.textContent = `Скачать ${label}`;
+    row.append(link);
+    const data: ShareData = { files: [file] };
+    if (navigator.canShare?.(data)) {
+      const share = document.createElement('button');
+      share.className = 'quiet';
+      share.textContent = 'Поделиться';
+      share.setAttribute('aria-label', `Поделиться: ${label}`);
+      share.addEventListener('click', () => {
+        void navigator.share(data).catch(error => {
+          if (rev === exportRevision && error.name !== 'AbortError') {
+            el('export-status').textContent = 'Системное сохранение недоступно. Воспользуйтесь скачиванием.';
+          }
+        });
+      });
+      row.append(share);
+    }
+    area.append(row);
+  }
+  area.hidden = false;
+}
+
+button('export').addEventListener('click', async () => {
+  const pair = photos();
+  if (!pair || !crop || exporting) return;
+  const transform = currentTransform(pair);
+  if (uncovered(pair, transform, crop).length) return;
+  invalidateExports();
+  const rev = exportRevision;
+  exporting = true;
+  el('export-status').textContent = 'Готовим JPEG…';
+  renderPreview();
+  try {
+    const files = await exportJpegs(pair.before, pair.after, transform, crop);
+    if (rev !== exportRevision) return;
+    showDownloads(files, rev);
+    el('export-status').textContent = 'JPEG готовы.';
+  } catch {
+    if (rev === exportRevision) el('export-status').textContent = 'Не удалось подготовить JPEG. Повторите попытку.';
+  } finally {
+    if (rev === exportRevision) {
+      exporting = false;
+      renderPreview();
+    }
+  }
+});
+
+button('clear').addEventListener('click', () => {
+  revision++;
+  releaseDetector?.();
+  slots.forEach((slot, i) => {
+    slot.ticket++;
+    release(slot.photo);
+    slot.photo = null;
+    slot.loading = false;
+    input(`photo-${i}`).value = '';
+    el(`import-message-${i}`).textContent = '';
+  });
+  resetPairSettings();
+  slots.forEach((_, i) => paintSource(i));
+  [canvas('frame-0'), canvas('frame-1')].forEach(release);
+  autoStatus('');
+  renderPreview();
+});
+
+showSlider('opacity', 50);
+syncManualControls();
