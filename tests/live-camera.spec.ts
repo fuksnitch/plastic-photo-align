@@ -52,7 +52,7 @@ test('live camera guides align a synthetic pair and stay out of the captured JPE
   await useSyntheticCamera(page);
   await page.goto('/');
   expect(await cameraState(page)).toEqual({ calls: 0, state: null });
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   const capture = page.locator('#live-capture');
   await expect(capture).toBeVisible({ timeout: 15_000 });
   expect(await cameraState(page)).toEqual({ calls: 1, state: 'live' });
@@ -107,7 +107,7 @@ test('a photo from the gallery can provide the reference even when camera access
     navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
   });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(page.locator('#live-status')).toContainText('Разрешите доступ к камере');
   await expect(page.locator('#live-capture')).toBeHidden();
   await page.locator('#live-stage-1').tap();
@@ -118,7 +118,7 @@ test('a photo from the gallery can provide the reference even when camera access
   await expect(page.locator('.live-shot[data-stage="0"] a')).toHaveAttribute('download', 'oriented.jpg');
   await page.reload();
   await expect(page.locator('#hint-live')).toContainText('кадров: 1');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await page.locator('#live-originals summary').tap();
   const [source] = await Promise.all([page.waitForEvent('download'), page.locator('#live-originals [download="oriented.jpg"]').tap()]);
   expect(await readFile((await source.path())!)).toEqual(await readFile(reference));
@@ -143,7 +143,7 @@ test('leaving while camera permission is pending stops the late stream', async (
     });
   });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(page.locator('#live-status')).toContainText('Ожидаем доступ');
   await page.getByRole('button', { name: 'На главную' }).tap();
   await page.evaluate(() => (window as unknown as { finishPermission: () => void }).finishPermission());
@@ -199,7 +199,7 @@ test('live series survives closing the tab, classifies shuffled angles and expor
   const face = (await readFile(new URL('./fixtures/synthetic-face.jpg', import.meta.url))).toString('base64');
   const quarter = (await readFile(new URL('./fixtures/synthetic-quarter.jpg', import.meta.url))).toString('base64');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(page.locator('#live-capture')).toBeEnabled({ timeout: 15_000 });
   await usePortrait(page, face);
   for (let count = 1; count <= 6; count++) {
@@ -218,7 +218,7 @@ test('live series survives closing the tab, classifies shuffled angles and expor
   await usePortraitCamera(resumed);
   await resumed.goto('/');
   await expect(resumed.locator('#hint-live')).toContainText('кадров: 8');
-  await resumed.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await resumed.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(resumed.locator('#live-stage-1')).toHaveAttribute('aria-pressed', 'true');
   await expect(resumed.locator('#live-capture')).toBeEnabled({ timeout: 15_000 });
   await expect(resumed.locator('#live-view')).toHaveValue('');
@@ -241,13 +241,22 @@ test('live series survives closing the tab, classifies shuffled angles and expor
   await resumed.getByRole('button', { name: 'К кадрам серии' }).tap();
   await expect(resumed.locator('.live-shot[data-stage="0"]')).toHaveCount(8);
   await expect(resumed.locator('.live-shot[data-stage="1"]')).toHaveCount(4);
+  await resumed.getByRole('button', { name: 'На главную' }).tap();
+  await resumed.getByRole('button', { name: 'Из галереи' }).tap();
+  await expect(resumed.locator('#series-upload-slots')).toBeVisible();
+  await expect(resumed.locator('#series-results')).toBeHidden();
+  await resumed.reload();
+  await resumed.getByRole('button', { name: 'Снять серию' }).tap();
+  await expect(resumed.locator('#live-stage-0')).toHaveText('До · 8');
+  await expect(resumed.locator('#live-stage-1')).toHaveText('После · 4');
+  await resumed.locator('#live-review-title').tap();
   await resumed.getByRole('button', { name: 'Удалить черновик' }).tap();
   await expect(resumed.locator('#live-review')).toBeHidden();
   await resumed.reload();
   await resumed.evaluate(() => {
     navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
   });
-  await resumed.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await resumed.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(resumed.locator('#live-status')).toContainText('Разрешите доступ к камере');
   await expect(resumed.locator('#hint-live')).not.toContainText('Продолжить черновик');
   await expect(resumed.locator('#live-stage-0')).toHaveAttribute('aria-pressed', 'true');
@@ -262,7 +271,7 @@ test('a blocked draft store still permits manual angle assignment and JPEG expor
     });
   });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(page.locator('#live-storage')).toContainText('Хранилище черновика недоступно');
   await page.locator('#live-operation').selectOption('abdomen');
   await page.locator('#live-capture').tap();
@@ -287,7 +296,7 @@ test('live review recovers the four missing views and exports all seven manually
   const fixture = (await readFile(new URL('./fixtures/synthetic-face.jpg', import.meta.url))).toString('base64');
   const angles = ['profile-right', 'basal', 'frontal', 'quarter-left', 'superior', 'profile-left', 'quarter-right'];
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(page.locator('#live-capture')).toBeEnabled();
   await usePortrait(page, fixture);
   for (const [i, angle] of angles.entries()) {
@@ -297,7 +306,7 @@ test('live review recovers the four missing views and exports all seven manually
   }
   await page.reload();
   await expect(page.locator('#hint-live')).toContainText('кадров: 7');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(page.locator('#live-stage-1')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('#live-capture')).toBeEnabled();
   await usePortrait(page, fixture);
@@ -399,7 +408,7 @@ async function lensState(page: Page) {
 test('live camera replaces a compound camera already at 1× with the physical lens before preview', async ({ page }) => {
   await useLensFixture(page, 'physical');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect.poll(async () => (await lensState(page)).calls).toEqual([
     { device: 'default', audio: false }, { device: 'main', audio: false },
   ]);
@@ -417,7 +426,7 @@ test('live camera replaces a compound camera already at 1× with the physical le
 test('a virtual rear camera opens the guides and requires a choice before browser capture', async ({ page }) => {
   await useLensFixture(page, 'virtual');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(page.locator('#live-status')).toContainText('может переключиться на 0,5×');
   await expect(page.locator('#live-frame')).toBeVisible();
   await expect(page.locator('#live-native')).toBeVisible();
@@ -435,7 +444,7 @@ test('a virtual rear camera opens the guides and requires a choice before browse
 test('a verified physical default is reused without asking Safari to reopen it', async ({ page }) => {
   await useLensFixture(page, 'physical-already');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(page.locator('#live-capture')).toBeVisible();
   await expect(page.locator('#live-native')).toBeHidden();
   expect(await lensState(page)).toMatchObject({ active: 'main', calls: [{ device: 'default', audio: false }], stopped: [] });
@@ -444,7 +453,7 @@ test('a verified physical default is reused without asking Safari to reopen it',
 test('a failed exact camera request falls back to the default preview', async ({ page }) => {
   await useLensFixture(page, 'physical-fails');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(page.locator('#live-allow-auto')).toBeVisible();
   await expect(page.locator('#live-frame')).toBeVisible();
   expect(await lensState(page)).toMatchObject({ active: 'virtual', calls: [{ device: 'default' }, { device: 'main' }, { device: 'default' }] });
@@ -453,7 +462,7 @@ test('a failed exact camera request falls back to the default preview', async ({
 test('leaving during a lens switch stops the replacement stream when it arrives', async ({ page }) => {
   await useLensFixture(page, 'physical');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect.poll(async () => (await lensState(page)).calls.length).toBe(2);
   await page.getByRole('button', { name: 'На главную' }).tap();
   await page.evaluate(() => (window as unknown as { lensTest: { releaseMain: () => void } }).lensTest.releaseMain());
@@ -464,7 +473,7 @@ test('leaving during a lens switch stops the replacement stream when it arrives'
 test('system camera fallback adds before and after photos to the same series when live can only use ultra-wide', async ({ page }) => {
   await useLensFixture(page, 'ultra-only');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect(page.locator('#live-status')).toContainText('Для съёмки на 1× откройте системную камеру');
   await expect(page.locator('#live-capture')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Выбрать фото из галереи' })).toBeVisible();
@@ -490,7 +499,7 @@ test('system camera fallback adds before and after photos to the same series whe
 test('the shutter refuses a reported switch to 0.5× after the preview started', async ({ page }) => {
   await useLensFixture(page, 'physical');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await expect.poll(async () => (await lensState(page)).calls.length).toBe(2);
   await page.evaluate(() => (window as unknown as { lensTest: { releaseMain: () => void } }).lensTest.releaseMain());
   await expect(page.locator('#live-capture')).toBeEnabled();
@@ -506,7 +515,7 @@ test('abdomen live capture keeps front and rear as separate JPEGs', async ({ pag
   await usePortraitCamera(page);
   const fixture = (await readFile(new URL('./fixtures/synthetic-face.jpg', import.meta.url))).toString('base64');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await page.locator('#live-operation').selectOption('abdomen');
   await usePortrait(page, fixture);
   for (const stage of ['До', 'После']) {
@@ -529,7 +538,7 @@ test('live eyelid close-ups use dedicated guides and export a selected profile',
   await usePortraitCamera(page);
   const fixture = (await readFile(new URL('./fixtures/synthetic-face.jpg', import.meta.url))).toString('base64');
   await page.goto('/');
-  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.getByRole('button', { name: 'Снять серию' }).tap();
   await page.locator('#live-plan').selectOption('close');
   const guide = page.locator('#live-guide');
   const drawing = await guide.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());

@@ -49,10 +49,7 @@ const sliderSpecs = [
 
 const markup = `
 <section id="series-intake" class="card" aria-labelledby="series-title">
-  <div class="section-head intake-head">
-    <h2 id="series-title" tabindex="-1">Загрузите фото</h2>
-    <button id="series-plan-switch" class="quiet" type="button" aria-label="Сменить план съёмки">${planLabels.wide}</button>
-  </div>
+  <h2 id="series-title" tabindex="-1">Загрузите фото</h2>
   <p id="series-upload-hint" class="profile-hint">Выберите одинаковое количество снимков «До» и «После». Порядок файлов свободный.</p>
   <div id="series-live-notice" class="live-next" hidden>
     <p id="series-live-summary" class="profile-hint"></p>
@@ -61,9 +58,6 @@ const markup = `
   </div>
   <details id="series-intake-tools" class="series-intake-tools" open>
   <summary id="series-intake-summary" hidden>Фото и настройки серии</summary>
-  <label class="series-operation" for="series-operation" id="series-operation-control" hidden>Операция для серии
-    <select id="series-operation" aria-label="Операция для серии">${Object.entries(operations).map(([id, op]) => `<option value="${id}">${op.label}</option>`).join('')}</select>
-  </label>
   <div id="series-upload-slots" class="two slots">
     ${sideLabels.map((label, index) => `<div>
       <label class="slot" for="series-input-${index}">
@@ -76,6 +70,14 @@ const markup = `
     </div>`).join('')}
   </div>
   <p class="privacy"><span aria-hidden="true">✓</span> Фото обрабатываются в браузере.</p>
+  <div class="series-settings" id="series-settings" hidden>
+    <label for="series-operation" id="series-operation-control">Операция для серии
+      <select id="series-operation">${Object.entries(operations).map(([id, op]) => `<option value="${id}">${op.label}</option>`).join('')}</select>
+    </label>
+    <label for="series-plan">План съёмки
+      <select id="series-plan">${Object.entries(planLabels).map(([id, label]) => `<option value="${id}"${id === 'wide' ? ' selected' : ''}>${label}</option>`).join('')}</select>
+    </label>
+  </div>
   <details class="marker-help" id="series-marker-help" hidden><summary>Метки для ракурсов</summary>
     <p>Снимайте каждый ракурс с его листом. Центры A и B должны соответствовать тем же ориентирам вне области операции на фото до и после. Для груди и живота эти метки позволяют автоматически разобрать серию. Старые общие метки помогают выровнять уже выбранную пару.</p>
     <div class="series-sheets">${seriesViews.map(id =>
@@ -95,11 +97,11 @@ const markup = `
     <button id="series-edit" class="quiet" aria-pressed="false">Исправить результат</button>
   </div>
   <p id="series-eyelid-note" class="profile-hint" hidden>Сверьте направление взгляда и положение век на кадрах «До» и «После».</p>
+  <div id="series-pairs"></div>
   <p id="series-export-status" class="profile-hint" role="status"></p>
   <div id="series-delivery" class="series-delivery"><div id="series-downloads" class="result-saving"></div></div>
   <details id="series-branding" class="brand-settings"></details>
   <button id="series-retry" class="quiet" hidden>Повторить подготовку</button>
-  <div id="series-pairs"></div>
 </section>`;
 
 function currentTransform(pair: SeriesPair) {
@@ -145,12 +147,13 @@ function makePair(
   return pair;
 }
 
-export function mountSeries(root: HTMLElement, onChange: () => void, changePlan: () => void, branding: Branding, resumeLive: () => void) {
+export function mountSeries(root: HTMLElement, onChange: () => void, branding: Branding, resumeLive: () => void) {
   root.innerHTML = markup;
   const el = <T extends HTMLElement = HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!;
   const field = (id: string) => el<HTMLInputElement>(id);
   const button = (id: string) => el<HTMLButtonElement>(id);
   const operationField = el<HTMLSelectElement>('series-operation');
+  const planField = el<HTMLSelectElement>('series-plan');
   const shots: [Shot[], Shot[]] = [[], []];
   const pairs = new Map<ResultKey, SeriesPair>();
   const loading = [false, false];
@@ -233,7 +236,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
       details.hidden = !editing;
       if (!editing) details.open = false;
     });
-    root.querySelectorAll<HTMLButtonElement>('[data-adjust-scale]').forEach(scale => { scale.hidden = editing; });
+    root.querySelectorAll<HTMLButtonElement>('[data-adjust-pair]').forEach(shortcut => { shortcut.hidden = editing; });
   }
 
   function requestExports(delay = 0) {
@@ -314,6 +317,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     area.querySelectorAll('canvas').forEach(release);
     area.innerHTML = [...pairs].map(([id, pair]) => {
       const label = pairLabel(pair);
+      const fallback = pair.source === 'forehead' && !eyelids;
       const status = pair.source === 'markers' ? 'Выравнивание по меткам A/B' :
         pair.source === 'eyes' ? 'Выравнивание по внешним уголкам глаз' :
         pair.source === 'forehead' ? (eyelids ? 'Выравнивание по контуру лба' : 'Выравнивание по запасным опорам на лбу') :
@@ -328,13 +332,16 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
       const height = framing.crop.height / 4;
       return `<article class="series-pair">
         <div class="section-head"><h3>${label}</h3><span class="ratio">${width > height ? '5:4' : '4:5'}</span></div>
-        <p class="profile-hint">${status}${shadowNote}</p>
-        ${notice ? `<p class="notice">${notice}</p>` : ''}
         <div class="preview">${sideLabels.map((side, i) => `<figure>
           <div class="frame"><canvas id="series-frame-${id}-${i}" width="${width}" height="${height}" role="img" aria-label="${label}, ${side}"></canvas></div>
           <figcaption>${side}</figcaption></figure>`).join('')}</div>
+        <p class="profile-hint">${status}${shadowNote}</p>
+        ${notice ? `<p class="notice">${notice}</p>` : ''}
+        ${fallback ? `<div class="pair-check"><span>Проверьте совпадение</span>
+          <button class="quiet" data-adjust-pair id="series-adjust-${id}" aria-controls="series-tools-${id}">Подогнать</button>
+        </div>` : ''}
         <p id="series-coverage-${id}" class="field-error" hidden>Обрезка выходит за границы кадра. Подгоните пару или уменьшите кроп.</p>
-        ${pair.source === 'centered' ? `<button class="quiet series-scale" data-adjust-scale id="series-adjust-${id}">Подогнать масштаб</button>` : ''}
+        ${pair.source === 'centered' ? `<button class="quiet series-scale" data-adjust-pair id="series-adjust-${id}" aria-controls="series-tools-${id}">Подогнать масштаб</button>` : ''}
         <details id="series-tools-${id}" data-series-edit hidden><summary>Подогнать пару и кроп</summary>
           <div class="two controls">${sliderSpecs.map(([key, text, min, max, step]) => `<label class="slider"><span>${text}</span>
             <input id="series-${id}-${key}" type="range" min="${min}" max="${max}" step="${step}"></label>`).join('')}</div>
@@ -345,14 +352,14 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     }).join('');
 
     for (const [id, pair] of pairs) {
-      if (pair.source === 'centered') {
-        button(`series-adjust-${id}`).addEventListener('click', () => {
-          editing = true;
-          syncEditing();
-          el<HTMLDetailsElement>(`series-tools-${id}`).open = true;
-          field(`series-${id}-scale`).focus();
-        });
-      }
+      root.querySelector(`#series-adjust-${id}`)?.addEventListener('click', () => {
+        editing = true;
+        syncEditing();
+        const tools = el<HTMLDetailsElement>(`series-tools-${id}`);
+        tools.open = true;
+        if (pair.source === 'centered') field(`series-${id}-scale`).focus();
+        else tools.querySelector('summary')!.focus();
+      });
       for (const [key] of sliderSpecs) {
         const slider = field(`series-${id}-${key}`);
         slider.addEventListener('input', () => updatePair(id, pair, key, slider.valueAsNumber));
@@ -422,10 +429,10 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     }
     syncOriginals();
     operationField.disabled = busy;
+    planField.disabled = busy;
     el('series-title').textContent = captured ? 'Серия «До / После»' : 'Загрузите фото';
     el('series-upload-slots').hidden = captured;
-    button('series-plan-switch').hidden = captured;
-    el('series-operation-control').hidden = !ready || captured;
+    el('series-settings').hidden = !ready || captured;
     el('series-marker-help').hidden = !ready || captured;
     for (const id of seriesViews) {
       const sheet = el(`series-sheet-${id}`);
@@ -610,7 +617,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     requestExports(280);
   });
 
-  button('series-plan-switch').addEventListener('click', changePlan);
+  planField.addEventListener('change', () => setPlan(planField.value as CapturePlan));
   button('series-resume-live').addEventListener('click', resumeLive);
 
   button('series-edit').addEventListener('click', () => {
@@ -651,7 +658,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   }
 
   function setPlan(next: CapturePlan) {
-    button('series-plan-switch').textContent = planLabels[next];
+    planField.value = next;
     if (next === plan) return;
     plan = next;
     pairs.clear();
@@ -662,7 +669,13 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     hasContent,
     hasResults: () => pairs.size > 0,
     closeBrandEditor: brandEditor.close,
-    setPlan,
+    openGallery(next?: CapturePlan) {
+      if (captured) {
+        clear();
+        setPlan(next ?? 'wide');
+      } else if (next) setPlan(next);
+      el<HTMLDetailsElement>('series-intake-tools').open = true;
+    },
     clear,
     loadCapturedSeries({ setup, pairs, shots: draftShots, missing, alternates }: LiveComparison) {
       clear();

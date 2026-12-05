@@ -1,4 +1,3 @@
-import { planLabels } from './framing.ts';
 import { anchorModes, operations, rhinoplastyFrontal } from './profile.ts';
 
 const slots = ['До', 'После'];
@@ -12,15 +11,12 @@ export const template = `
   <section class="card welcome-card" aria-labelledby="welcome-title">
     <span class="brand welcome-mark" aria-hidden="true"><i></i></span>
     <h1 id="welcome-title">Фото до/после</h1>
-    <div class="welcome-plans">
-      <button id="start-live" aria-label="Лайв-фото" aria-describedby="hint-live">
-        <strong>Лайв-фото</strong><span id="hint-live">Снять «До» и «После» с направляющими</span>
+    <div class="welcome-actions">
+      <button id="start-gallery" aria-label="Из галереи" aria-describedby="hint-gallery">
+        <strong>Из галереи</strong><span id="hint-gallery">Выбрать фото «До» и «После»</span>
       </button>
-      <button id="start-close" aria-label="${planLabels.close}" aria-describedby="hint-close">
-        <strong>${planLabels.close}</strong><span id="hint-close">Зона операции крупно</span>
-      </button>
-      <button id="start-wide" aria-label="${planLabels.wide}" aria-describedby="hint-wide">
-        <strong>${planLabels.wide}</strong><span id="hint-wide">Лицо целиком или область с окружением</span>
+      <button id="start-live" aria-label="Снять серию" aria-describedby="hint-live">
+        <strong>Снять серию</strong><span id="hint-live">Камера с направляющими</span>
       </button>
     </div>
     <footer class="welcome-creator">
@@ -77,6 +73,9 @@ export const template = `
     <div id="preview" class="preview">
       ${slots.map((label, i) => `<figure><div class="frame"><canvas id="frame-${i}" width="480" height="600" role="img" aria-label="Обрезка «${label}»"></canvas></div>
       <figcaption>${label}</figcaption></figure>`).join('')}
+    </div>
+    <div class="pair-check" id="pair-check" hidden>
+      <span>Проверьте совпадение</span><button id="pair-adjust" class="quiet" aria-controls="manual">Подогнать</button>
     </div>
     <div id="opacity-control" hidden>${slider('opacity', 'Прозрачность «После»', 0, 100, 1, 50)}</div>
     <p id="crop-warning" class="field-error" role="status" hidden></p>

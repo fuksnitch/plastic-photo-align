@@ -186,9 +186,12 @@ function renderPreview() {
 
   const points = el('points-status');
   const allPlaced = slots.every(slot => slot.anchors.every(Boolean));
-  const pointsMessage = allPlaced && !anchorTransform(pair)
+  const anchorsFit = allPlaced && !!anchorTransform(pair);
+  const pointsMessage = allPlaced && !anchorsFit
     ? 'Проверьте, что точки соответствуют друг другу на обоих фото и стоят достаточно далеко. Можно также подогнать кадр вручную.' : '';
   if (points.textContent !== pointsMessage) points.textContent = pointsMessage;
+  el('pair-check').hidden = operations[operation].face !== 'eyes' || anchorKind !== 'forehead' ||
+    changedPoints || !anchorsFit;
 }
 
 function paintSource(i: number) {
@@ -542,6 +545,11 @@ manual.forEach(id => input(id).addEventListener('input', () => {
   });
 }));
 button('reset-manual').addEventListener('click', () => changeAdjustment({ ...neutral }));
+button('pair-adjust').addEventListener('click', () => {
+  const manual = detail('manual');
+  manual.open = true;
+  manual.querySelector('summary')!.focus();
+});
 
 // Update only the edited dimension, preserving the other exact crop coordinates.
 cropped.forEach(id => input(id).addEventListener('input', () => {
@@ -609,12 +617,12 @@ function syncClear() {
     !slots.some((_, i) => el(`import-message-${i}`).textContent);
 }
 
-function showWelcome(focus = 'start-close') {
+function showWelcome() {
   live.close();
   el('welcome').hidden = false;
   el('app-top').hidden = true;
   el('app-workspace').hidden = true;
-  button(focus).focus();
+  button('start-live').focus();
 }
 
 const brandEditor = mountBrandEditor(detail('pair-branding'), branding, () => {
@@ -643,15 +651,15 @@ function openLive(start = true) {
   void live.open(start);
 }
 
-const series = mountSeries(el('series-workspace'), syncClear, () => showWelcome(), branding, () => openLive(false));
-const live = mountLiveCamera(el('live-workspace'), () => showWelcome('start-live'), plan => {
-  series.setPlan(plan);
+const series = mountSeries(el('series-workspace'), syncClear, branding, () => openLive(false));
+const live = mountLiveCamera(el('live-workspace'), showWelcome, plan => {
+  series.openGallery(plan);
   openWorkspace(true);
 }, comparison => {
   openWorkspace(true);
   series.loadCapturedSeries(comparison);
 }, series.hasContent, count => {
-  el('hint-live').textContent = count ? `Продолжить черновик · кадров: ${count}` : 'Снять серию «До» и «После» с направляющими';
+  el('hint-live').textContent = count ? `Продолжить черновик · кадров: ${count}` : 'Камера с направляющими';
 });
 function setWorkspace(showSeries: boolean) {
   showingSeries = showSeries;
@@ -673,12 +681,8 @@ function openWorkspace(showSeries: boolean) {
   if (showSeries) el('series-title').focus();
 }
 
-button('start-close').addEventListener('click', () => {
-  series.setPlan('close');
-  openWorkspace(true);
-});
-button('start-wide').addEventListener('click', () => {
-  series.setPlan('wide');
+button('start-gallery').addEventListener('click', () => {
+  series.openGallery();
   openWorkspace(true);
 });
 button('start-live').addEventListener('click', () => openLive());
