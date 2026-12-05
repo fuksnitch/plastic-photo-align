@@ -11,13 +11,13 @@ export const template = `
   <button id="clear" class="quiet" disabled>Очистить</button></div></header>
 <main>
   <section class="intro"><h1>Фото до/после</h1>
-  <p>Сопоставьте два снимка и сохраните их в одной обрезке.</p></section>
+  <p>Соберите сопоставимые снимки до и после.</p></section>
   <div class="segmented workspace-tabs" role="group" aria-label="Режим работы">
-    <button id="mode-pair" aria-pressed="true">Одна пара</button>
-    <button id="mode-series" aria-pressed="false">Серия из 6 фото</button>
+    <button id="mode-series" aria-pressed="true">Серия из 6 фото</button>
+    <button id="mode-pair" aria-pressed="false">Одна пара</button>
   </div>
-  <div id="series-workspace" hidden></div>
-  <div id="pair-workspace">
+  <div id="series-workspace"></div>
+  <div id="pair-workspace" hidden>
   <section class="card" aria-labelledby="import-title">
     <h2 id="import-title">Пара фотографий</h2>
     <div class="profile-settings">

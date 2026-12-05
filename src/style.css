@@ -170,9 +170,13 @@ input[type=range] { display: block; width: 100%; height: 33px; margin: 0; accent
 .series-shot canvas { width: 100%; border-radius: .4rem; background: var(--soft); }
 .series-pair { padding: .9rem 0; border-top: 1px solid var(--line); margin-top: .85rem; }
 .series-pair .preview { margin: .55rem 0; max-width: 31rem; }
-.series-confirm { display: flex; min-height: 44px; align-items: center; gap: .55rem; }
-.series-confirm input { width: 19px; height: 19px; accent-color: var(--accent); }
 .series-downloads { margin-top: .5rem; }
+.series-result-head { align-items: start; flex-wrap: wrap; }
+.series-result-head button { flex-shrink: 0; }
+.series-downloads .series-archive {
+  justify-content: center; flex-basis: 100%; padding: .55rem .8rem; border-radius: .65rem;
+  color: #fff; text-decoration: none; text-align: center;
+}
 @media (max-width: 625px) {
   .series-shot { grid-template-columns: minmax(0, 1fr); gap: .25rem; }
 }

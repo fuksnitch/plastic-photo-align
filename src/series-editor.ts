@@ -22,10 +22,9 @@ type SeriesPair = {
   before: Shot;
   after: Shot;
   base: Transform;
-  source: 'markers' | 'eyes' | 'manual';
+  source: 'markers' | 'eyes' | 'centered';
   adjustment: Adjustment;
   crop: Rect;
-  confirmed: boolean;
 };
 
 const sliderSpecs = [
@@ -69,12 +68,14 @@ const markup = `
   </details>
 </section>
 <section class="card" id="series-results" aria-labelledby="series-review-title" hidden>
-  <h2 id="series-review-title">Проверьте пары</h2>
-  <p class="profile-hint">Проверьте ракурс, позу и кроп. Выравнивание исправляет сдвиг, поворот в плоскости и масштаб.</p>
-  <div id="series-pairs"></div>
-  <button id="series-export" class="primary" disabled>Подготовить 3 JPEG</button>
+  <div class="section-head series-result-head">
+    <h2 id="series-review-title">Результат серии</h2>
+    <button id="series-edit" class="quiet" aria-pressed="false">Исправить результат</button>
+  </div>
   <p id="series-export-status" class="profile-hint" role="status"></p>
   <div id="series-downloads" class="series-downloads"></div>
+  <button id="series-retry" class="quiet" hidden>Повторить подготовку</button>
+  <div id="series-pairs"></div>
 </section>`;
 
 function currentTransform(pair: SeriesPair) {
@@ -106,8 +107,8 @@ function makePair(before: Shot, after: Shot, operation: Operation, view: SeriesV
   }
   const base = transform ?? scaleBase;
   const pair: SeriesPair = {
-    before, after, base, source: transform ? source : 'manual',
-    adjustment: { ...neutral }, crop: cropAt({ x: 0, y: 0 }, 1, comparisonCrop.aspect), confirmed: false,
+    before, after, base, source: transform ? source : 'centered',
+    adjustment: { ...neutral }, crop: cropAt({ x: 0, y: 0 }, 1, comparisonCrop.aspect),
   };
   pair.crop = fittedCrop(pair);
   return pair;
@@ -126,22 +127,66 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
   let operation: Operation = 'rhinoplasty';
   let exportGeneration = 0;
   let exporting = false;
+  let exportFailed = false;
+  let editing = false;
+  let pendingExport: ReturnType<typeof setTimeout> | null = null;
   let urls: string[] = [];
   let closeModel: (() => void) | null = null;
   let markers: typeof import('./auto-markers.ts') | null = null;
 
   function forgetExports() {
     exportGeneration++;
-    exporting = false;
+    if (pendingExport !== null) clearTimeout(pendingExport);
+    pendingExport = null;
+    exportFailed = false;
     urls.forEach(url => URL.revokeObjectURL(url));
     urls = [];
     el('series-downloads').replaceChildren();
-    el('series-export-status').textContent = '';
+    button('series-retry').hidden = true;
   }
 
-  function updateExportButton() {
-    button('series-export').disabled = loading.some(Boolean) || exporting || pairs.size !== 3 ||
-      [...pairs.values()].some(pair => !hasCoverage(pair) || (pair.source === 'manual' && !pair.confirmed));
+  function syncEditing() {
+    const unresolved = shots.some(group => group.some(shot => !shot.angle));
+    const classification = el<HTMLDetailsElement>('series-classification');
+    const showAngles = shots.some(group => group.length) && (editing || unresolved);
+    classification.hidden = !showAngles;
+    classification.open = showAngles;
+    const toggle = button('series-edit');
+    toggle.textContent = editing ? 'Готово' : 'Исправить результат';
+    toggle.setAttribute('aria-pressed', String(editing));
+    root.querySelectorAll<HTMLDetailsElement>('[data-series-edit]').forEach(details => {
+      details.hidden = !editing;
+      if (!editing) details.open = false;
+    });
+  }
+
+  function requestExports() {
+    const status = el('series-export-status');
+    if (loading.some(Boolean)) {
+      status.textContent = 'Обрабатываем фотографии…';
+      return;
+    }
+    if (pairs.size !== seriesViews.length) {
+      status.textContent = `Собрано ${pairs.size} из трёх пар. Уточните оставшиеся ракурсы.`;
+      return;
+    }
+    const currentPairs = [...pairs.values()];
+    if (currentPairs.some(pair => !hasCoverage(pair))) {
+      status.textContent = 'Исправьте обрезку, чтобы сохранить серию целиком.';
+      return;
+    }
+    if (urls.length || exportFailed) return;
+    if (editing) {
+      status.textContent = 'Нажмите «Готово», чтобы сохранить новую версию серии.';
+      return;
+    }
+
+    status.textContent = 'Готовим три JPEG…';
+    if (exporting || pendingExport !== null) return;
+    pendingExport = setTimeout(() => {
+      pendingExport = null;
+      void prepareExports();
+    }, 0);
   }
 
   function paintPair(id: SeriesView, pair: SeriesPair, updateControls: boolean) {
@@ -156,14 +201,6 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
       pair.adjustment.angle, pair.adjustment.scale * 100, midpoint.x / width * 100, midpoint.y / height * 100,
       pair.crop.width / Math.min(width, height * comparisonCrop.aspect) * 100];
     sliderSpecs.forEach(([key], i) => { field(`series-${id}-${key}`).value = String(values[i]); });
-  }
-
-  function markPairEdited(id: SeriesView, pair: SeriesPair) {
-    if (pair.source === 'manual') {
-      pair.confirmed = false;
-      field(`series-confirm-${id}`).checked = false;
-    }
-    forgetExports();
   }
 
   function updatePair(id: SeriesView, pair: SeriesPair, key: typeof sliderSpecs[number][0], next: number) {
@@ -184,9 +221,9 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
         break;
       }
     }
-    markPairEdited(id, pair);
+    forgetExports();
     paintPair(id, pair, false);
-    updateExportButton();
+    requestExports();
   }
 
   function renderPairs() {
@@ -197,21 +234,19 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
       const pair = pairs.get(id)!;
       const label = seriesViewLabel(operation, id);
       const status = pair.source === 'markers' ? 'Выравнивание по меткам A/B' :
-        pair.source === 'eyes' ? 'Выравнивание по внешним уголкам глаз' : 'Проверьте и при необходимости подгоните эту пару.';
+        pair.source === 'eyes' ? 'Выравнивание по внешним уголкам глаз' : 'Кадры отцентрированы. Точные опоры не найдены.';
       return `<article class="series-pair">
         <h3>${label}</h3><p class="profile-hint">${status}</p>
         <div class="preview">${sideLabels.map((side, i) => `<figure>
           <div class="frame"><canvas id="series-frame-${id}-${i}" width="240" height="300" role="img" aria-label="${label}, ${side}"></canvas></div>
           <figcaption>${side}</figcaption></figure>`).join('')}</div>
         <p id="series-coverage-${id}" class="field-error" hidden>Обрезка выходит за границы кадра. Подгоните пару или уменьшите кроп.</p>
-        <details><summary>Подогнать пару и кроп</summary>
+        <details data-series-edit hidden><summary>Подогнать пару и кроп</summary>
           <div class="two controls">${sliderSpecs.map(([key, text, min, max, step]) => `<label class="slider"><span>${text}</span>
             <input id="series-${id}-${key}" type="range" min="${min}" max="${max}" step="${step}"></label>`).join('')}</div>
           <button id="series-refit-${id}" class="quiet">Подобрать кроп</button>
           <button id="series-reset-${id}" class="quiet">Сбросить подгонку</button>
         </details>
-        ${pair.source === 'manual' ? `<label class="series-confirm"><input id="series-confirm-${id}" type="checkbox" ${pair.confirmed ? 'checked' : ''}>
-          Я проверил эту пару</label>` : ''}
       </article>`;
     }).join('');
 
@@ -222,28 +257,21 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
       }
       button(`series-refit-${id}`).addEventListener('click', () => {
         pair.crop = fittedCrop(pair);
-        markPairEdited(id, pair);
+        forgetExports();
         paintPair(id, pair, true);
-        updateExportButton();
+        requestExports();
       });
       button(`series-reset-${id}`).addEventListener('click', () => {
         pair.adjustment = { ...neutral };
         pair.crop = fittedCrop(pair);
-        markPairEdited(id, pair);
+        forgetExports();
         paintPair(id, pair, true);
-        updateExportButton();
+        requestExports();
       });
-      if (pair.source === 'manual') {
-        const checkbox = field(`series-confirm-${id}`);
-        checkbox.addEventListener('change', () => {
-          pair.confirmed = checkbox.checked;
-          forgetExports();
-          updateExportButton();
-        });
-      }
       paintPair(id, pair, true);
     }
-    updateExportButton();
+    syncEditing();
+    requestExports();
   }
 
   function updatePairs() {
@@ -267,9 +295,6 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     operationField.disabled = busy;
     const block = el('series-shots');
     const unresolved = shots.some(group => group.some(shot => !shot.angle));
-    const classification = el<HTMLDetailsElement>('series-classification');
-    classification.hidden = !ready;
-    if (!ready || unresolved) classification.open = unresolved;
     block.querySelectorAll('canvas').forEach(release);
     block.replaceChildren();
     for (let group = 0; group < shots.length; group++) {
@@ -314,9 +339,10 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     status.hidden = !busy && !ready;
     status.textContent = busy ? 'Распознаём ракурсы…' :
       unresolved ? 'Укажите ракурс для кадров, которые не удалось разбить на пары.' :
-        shots.every(group => group.length === 3) ? 'Три пары собраны. Проверьте результат перед сохранением.' :
-          'Добавьте оставшиеся три фото.';
-    updateExportButton();
+        shots.every(group => group.length === 3) ? '' : 'Добавьте оставшиеся три фото.';
+    status.hidden = !status.textContent;
+    syncEditing();
+    requestExports();
     onChange();
   }
 
@@ -422,16 +448,15 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     urls.push(url);
     anchor.href = url;
     anchor.textContent = label;
+    if (name.endsWith('.zip')) anchor.className = 'primary series-archive';
     el('series-downloads').append(anchor);
   }
 
-  button('series-export').addEventListener('click', async () => {
-    if (button('series-export').disabled) return;
-    forgetExports();
+  async function prepareExports() {
+    if (editing || loading.some(Boolean) || pairs.size !== seriesViews.length ||
+      [...pairs.values()].some(pair => !hasCoverage(pair))) return;
     exporting = true;
     const generation = exportGeneration;
-    updateExportButton();
-    el('series-export-status').textContent = 'Готовим три JPEG…';
     try {
       const files: File[] = [];
       for (const id of seriesViews) {
@@ -461,15 +486,29 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
         });
         el('series-downloads').append(share);
       }
-      el('series-export-status').textContent = 'Готовы три JPEG с парами.';
+      el('series-export-status').textContent = 'Три JPEG готовы. Проверьте пары перед сохранением.';
     } catch {
-      if (generation === exportGeneration) el('series-export-status').textContent = 'Не удалось подготовить серию. Повторите попытку.';
-    } finally {
       if (generation === exportGeneration) {
-        exporting = false;
-        updateExportButton();
+        exportFailed = true;
+        button('series-retry').hidden = false;
+        el('series-export-status').textContent = 'Не удалось подготовить серию.';
       }
+    } finally {
+      exporting = false;
+      requestExports();
     }
+  }
+
+  button('series-edit').addEventListener('click', () => {
+    editing = !editing;
+    syncEditing();
+    requestExports();
+  });
+
+  button('series-retry').addEventListener('click', () => {
+    exportFailed = false;
+    button('series-retry').hidden = true;
+    requestExports();
   });
 
   const hasContent = () => shots.some(group => group.length) || loading.some(Boolean) ||
@@ -477,6 +516,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
   return {
     hasContent,
     clear() {
+      editing = false;
       closeModel?.();
       for (const group of [0, 1]) {
         tickets[group]++;
