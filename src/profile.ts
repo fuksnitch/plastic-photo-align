@@ -34,27 +34,38 @@ export const operations = {
     label: 'Ринопластика',
     views: [...faceViews, { id: 'basal', label: 'Базальный вид снизу' }, { id: 'superior', label: 'Сверху со стороны головы' }],
     anchorHint: 'Выбирайте устойчивые ориентиры вне области носа. Включите в обрезку нужную часть лица.',
+    face: 'eyes',
+  },
+  blepharoplasty: {
+    label: 'Веки',
+    views: faceViews,
+    anchorHint: 'Ставьте опоры вне зоны век и бровей, например на устойчивых ориентирах лба или висков. Сравнивайте кадры с одинаковым направлением взгляда и положением век.',
+    face: 'forehead',
   },
   smas: {
     label: 'СМАС',
     views: faceViews,
     anchorHint: 'Выбирайте ориентиры вне области подтяжки. Проверьте, что сравниваемая часть лица и шеи попала в оба кадра.',
+    face: 'classify',
   },
   breast: {
     label: 'Грудь',
     views: bodyViews,
     anchorHint: 'Выбирайте ориентиры вне области груди и проверьте, что поза и положение рук совпадают.',
+    face: null,
   },
   abdomen: {
     label: 'Живот',
     views: [...bodyViews, { id: 'rear', label: 'Сзади' }],
     anchorHint: 'Выбирайте ориентиры вне области живота и проверьте, что положение корпуса совпадает.',
+    face: null,
   },
 } as const;
 
 export type Operation = keyof typeof operations;
 export type View = typeof operations[Operation]['views'][number];
 export type EyeView = 'frontal' | 'quarter-left' | 'quarter-right';
+export type FaceAlignment = { view: EyeView; anchors: 'eyes' | 'forehead' };
 
 export const anchorModes = {
   auto: 'Автоматически',
@@ -63,13 +74,14 @@ export const anchorModes = {
 } as const;
 export type AnchorMode = keyof typeof anchorModes;
 
-export function eyeView(operation: Operation, view: View): EyeView | null {
-  if (operation !== 'rhinoplasty') return null;
-  switch (view.id) {
+export function faceAlignment(operation: Operation, view: View['id'] | null): FaceAlignment | null {
+  const anchors = operations[operation].face;
+  if (anchors !== 'eyes' && anchors !== 'forehead') return null;
+  switch (view) {
     case 'frontal':
     case 'quarter-left':
     case 'quarter-right':
-      return view.id;
+      return { view, anchors };
     default:
       return null;
   }

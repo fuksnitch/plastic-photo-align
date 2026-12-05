@@ -306,6 +306,9 @@ test('each operation exposes its supported angles', async ({ page }) => {
   await expect(view.locator('option')).toHaveCount(7);
   await expect(view.locator('option[value="basal"]')).toHaveText('Базальный вид снизу');
   await expect(view.locator('option[value="superior"]')).toHaveText('Сверху со стороны головы');
+  await operation.selectOption({ label: 'Веки' });
+  await expect(view.locator('option')).toHaveText(['Анфас', 'Левый полупрофиль', 'Правый полупрофиль', 'Левый профиль', 'Правый профиль']);
+  await expect(page.locator('#profile-hint')).toContainText('по меткам A/B или контуру лба');
   await operation.selectOption('smas');
   await expect(view.locator('option')).toHaveCount(5);
   await expect(view.locator('option[value="quarter-right"]')).toHaveText('Правый полупрофиль');
@@ -315,6 +318,28 @@ test('each operation exposes its supported angles', async ({ page }) => {
     await expect(view.locator('option[value="profile-left"]')).toHaveText('Слева сбоку');
     await expect(view.locator('option[value="rear"]')).toHaveCount(value === 'abdomen' ? 1 : 0);
   }
+});
+
+test('eyelid gallery sorts a shuffled series and aligns on the forehead before JPEG export', async ({ page }) => {
+  test.setTimeout(55_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Общий план' }).tap();
+  const quarter = fixture('synthetic-quarter.jpg');
+  await page.locator('#series-input-0').setInputFiles([
+    await changedPortrait(page, quarter, true, false), await changedPortrait(page, synthetic, false, false),
+    await changedPortrait(page, quarter, false, false),
+  ]);
+  const operation = page.getByLabel('Операция для серии');
+  await expect(operation).toBeEnabled({ timeout: 22_000 });
+  await operation.selectOption({ label: 'Веки' });
+  await expect(operation).toBeEnabled({ timeout: 22_000 });
+  await page.locator('#series-input-1').setInputFiles([
+    await changedPortrait(page, quarter), await changedPortrait(page, quarter, true), await changedPortrait(page),
+  ]);
+  await expect(page.locator('.series-pair h3')).toHaveText(['Анфас', 'Левый полупрофиль', 'Правый полупрофиль'], { timeout: 25_000 });
+  await expect(page.locator('#series-eyelid-note')).toContainText('положение век');
+  await expect(page.getByText('Выравнивание по контуру лба', { exact: true })).toHaveCount(3);
+  await expect(page.locator('#series-downloads a[download]')).toHaveCount(3);
 });
 
 test('series sorts six shuffled rhinoplasty photos and exports three separate composites and shares them together', async ({ page }) => {

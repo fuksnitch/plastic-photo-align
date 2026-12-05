@@ -1,5 +1,5 @@
 import { distance, map, solve, type Anchors, type Point, type Rect, type Size, type Transform } from './alignment.ts';
-import { rhinoplastyFrontal as profile, type EyeView } from './profile.ts';
+import { rhinoplastyFrontal as profile, type EyeView, type FaceAlignment } from './profile.ts';
 import type { FaceFraming } from './framing.ts';
 
 export type Detection = {
@@ -62,7 +62,7 @@ export function fitForehead(before: Point[], after: Point[]): Transform | null {
 }
 
 export function matchFace(
-  before: Detection | null, after: Detection | null, beforeSize: Size, afterSize: Size, view: EyeView,
+  before: Detection | null, after: Detection | null, beforeSize: Size, afterSize: Size, { view, anchors }: FaceAlignment,
 ) {
   if (!before || !after) return null;
   const compatible = (a: number, b: number) =>
@@ -70,7 +70,7 @@ export function matchFace(
   const forehead = before.forehead && after.forehead && compatible(before.forehead.yaw, after.forehead.yaw)
     ? fitForehead(before.forehead.points, after.forehead.points) : null;
 
-  if (before.eyes && after.eyes && compatible(before.eyes.yaw, after.eyes.yaw)) {
+  if (anchors === 'eyes' && before.eyes && after.eyes && compatible(before.eyes.yaw, after.eyes.yaw)) {
     const { anchors: first } = before.eyes;
     const { anchors: second } = after.eyes;
     const transform = solve(first, second, beforeSize, afterSize, profile.minAnchorDistance);

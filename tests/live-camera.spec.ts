@@ -524,3 +524,26 @@ test('abdomen live capture keeps front and rear as separate JPEGs', async ({ pag
   const files = await links.evaluateAll(entries => entries.map(link => (link as HTMLAnchorElement).download));
   expect(files).toEqual(['do-posle-frontal.jpg', 'do-posle-rear.jpg']);
 });
+
+test('live eyelid close-ups use dedicated guides and export a selected profile', async ({ page }) => {
+  await usePortraitCamera(page);
+  const fixture = (await readFile(new URL('./fixtures/synthetic-face.jpg', import.meta.url))).toString('base64');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.locator('#live-plan').selectOption('close');
+  const guide = page.locator('#live-guide');
+  const drawing = await guide.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
+  await page.locator('#live-operation').selectOption({ label: 'Веки' });
+  expect(await guide.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL())).not.toEqual(drawing);
+  await page.locator('#live-view').selectOption({ label: 'Левый профиль' });
+  await usePortrait(page, fixture);
+  await page.locator('#live-capture').tap();
+  await expect(page.locator('#live-stage-0')).toHaveText('До · 1');
+  await page.locator('#live-stage-1').tap();
+  await expect(page.locator('#live-guide-kind')).toHaveText('Контур кадра «До»');
+  await page.locator('#live-capture').tap();
+  await expect(page.locator('#live-stage-1')).toHaveText('После · 1');
+  await page.locator('#live-compare').tap();
+  await expect(page.locator('.series-pair h3')).toHaveText('Левый профиль');
+  await expect(page.locator('#series-downloads [download="do-posle.jpg"]')).toBeVisible();
+});

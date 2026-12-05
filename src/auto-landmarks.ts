@@ -1,6 +1,6 @@
 import { FaceLandmarker, FilesetResolver, type NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { clamp, distance, validAnchors, type Anchors, type Point, type Rect, type Size } from './alignment.ts';
-import { rhinoplastyFrontal as profile, type EyeView } from './profile.ts';
+import { rhinoplastyFrontal as profile, type EyeView, type FaceAlignment } from './profile.ts';
 import { acceptableYaw, type Detection } from './face-alignment.ts';
 import { faceFraming } from './framing.ts';
 import { luminance, shadowAnalysis } from './analysis-light.ts';
@@ -162,14 +162,15 @@ export function closeDetector() {
 
 export async function getDetector() {
   const landmarker = await loadModel();
-  return (photo: HTMLCanvasElement, view: EyeView | 'any' = 'frontal') => {
+  return (photo: HTMLCanvasElement, view: EyeView | 'any' = 'frontal', preferred: FaceAlignment['anchors'] = 'eyes') => {
+    const yawFor = (face: Detection) => face[preferred]?.yaw ?? face.yaw;
     const faces = landmarker.detect(photo).faceLandmarks;
     if (faces.length > 1) return null;
     let original = faces[0] ? readFace(faces[0], photo, view) : null;
-    if (original?.eyes) return original;
+    if (original?.[preferred]) return original;
     if (faces[0]) {
       const refined = refineDistantFace(landmarker, faces[0], photo, view);
-      if (refined?.eyes && (!original || Math.abs(original.yaw - refined.yaw) <= 10)) return refined;
+      if (refined?.[preferred] && (!original || Math.abs(yawFor(original) - yawFor(refined)) <= 10)) return refined;
       if (!original && refined) original = refined;
     }
 
@@ -179,8 +180,8 @@ export async function getDetector() {
       const lifted = landmarker.detect(analysis).faceLandmarks;
       if (lifted.length !== 1) return original;
       const fallback = readFace(lifted[0], photo, view, analysis);
-      if (!fallback || (original && !fallback.eyes)) return original;
-      if (original && (Math.abs(original.yaw - fallback.yaw) > 12 ||
+      if (!fallback || (original && !fallback[preferred])) return original;
+      if (original && (Math.abs(yawFor(original) - yawFor(fallback)) > 12 ||
         distance(original.face, fallback.face) > original.face.width * 0.12)) return original;
       return fallback;
     } finally {

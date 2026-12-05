@@ -10,7 +10,7 @@ import {
   type Adjustment, type Anchors, type Point, type Rect, type Transform,
 } from './alignment.ts';
 import {
-  comparisonCrop, eyeView, operations, rhinoplastyFrontal,
+  comparisonCrop, faceAlignment, operations, rhinoplastyFrontal,
   type AnchorMode, type Operation, type View,
 } from './profile.ts';
 import { mountSeries } from './series-editor.ts';
@@ -242,7 +242,7 @@ function autoStatus(text: string) {
 
 function showAnchorHelp() {
   const hint = anchorKind === 'eyes' ? 'Укажите внешние уголки глаз слева и справа на каждом фото.' :
-    anchorKind === 'forehead' ? 'Проверьте запасные опоры на верхнем контуре лица.' :
+    anchorKind === 'forehead' ? 'Проверьте опоры на верхнем контуре лица.' :
     anchorKind === 'markers' ? 'Укажите центры тех же меток A и B на каждом фото.' :
       'Укажите две соответствующие точки A и B на каждом фото.';
   el('points-hint').textContent = `${hint} ${operations[operation].anchorHint} Точку можно перетащить или подвинуть стрелками.`;
@@ -265,9 +265,9 @@ async function propose(rev: number) {
     autoStatus('Выберите опоры вручную или подгоните «После» без точек.');
     return;
   }
-  const eligibleEyeView = anchorMode === 'auto' ? eyeView(operation, view) : null;
+  const alignment = anchorMode === 'auto' ? faceAlignment(operation, view.id) : null;
   waitingForModel = true;
-  autoStatus(eligibleEyeView ? 'Ищем метки или опоры на верхней части лица…' : 'Ищем метки A и B…');
+  autoStatus(alignment ? 'Ищем метки или опоры на верхней части лица…' : 'Ищем метки A и B…');
   const current = () => rev === revision && waitingForModel;
   // Let the browser paint the status before either detector runs synchronously.
   const nextFrame = () => new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -287,14 +287,14 @@ async function propose(rev: number) {
     if (!current()) return;
     markerFailed = true;
   }
-  if (!eligibleEyeView) {
+  if (!alignment) {
     finishProposal(markerFailed
       ? 'Распознавание меток недоступно. Укажите точки или подгоните «После» вручную.'
       : 'Не удалось надёжно сопоставить метки A и B. Укажите точки или подгоните «После» вручную.');
     return;
   }
 
-  autoStatus('Ищем уголки глаз и запасные опоры на лбу…');
+  autoStatus(alignment.anchors === 'forehead' ? 'Ищем опоры по контуру лба…' : 'Ищем уголки глаз и запасные опоры на лбу…');
   try {
     const { getDetector, closeDetector } = await import('./auto-landmarks.ts');
     if (!current()) return;
@@ -303,16 +303,17 @@ async function propose(rev: number) {
     await nextFrame();
     if (!current()) return;
     const findings: [Detection | null, Detection | null] = [
-      detect(pair.before, eligibleEyeView), detect(pair.after, eligibleEyeView),
+      detect(pair.before, alignment.view, alignment.anchors), detect(pair.after, alignment.view, alignment.anchors),
     ];
     const [before, after] = findings;
     faceBounds = [before?.face ?? null, after?.face ?? null];
-    const result = matchFace(before, after, pair.before, pair.after, eligibleEyeView);
+    const result = matchFace(before, after, pair.before, pair.after, alignment);
     if (result && plausibleScale(pair, result.transform)) {
       anchorKind = result.kind;
       slots.forEach((slot, i) => { slot.anchors = result.anchors[i]; });
       if (anchorTransform(pair)) {
-        const method = result.kind === 'eyes' ? 'внешним уголкам глаз' : 'запасным опорам на лбу';
+        const method = alignment.anchors === 'forehead' ? 'контуру лба' :
+          result.kind === 'eyes' ? 'внешним уголкам глаз' : 'запасным опорам на лбу';
         const light = before?.relit || after?.relit ? ' Для распознавания использована копия с высветленными тенями.' : '';
         finishProposal(`Предложено выравнивание по ${method}. Проверьте пару.${light}`);
         return;
@@ -334,7 +335,8 @@ function setOverlay(enabled: boolean) {
 
 function resetPairSettings() {
   waitingForModel = false;
-  anchorKind = anchorMode === 'markers' ? 'markers' : anchorMode === 'auto' && eyeView(operation, view) ? 'eyes' : 'points';
+  anchorKind = anchorMode === 'markers' ? 'markers' :
+    anchorMode === 'auto' && faceAlignment(operation, view.id)?.anchors === 'eyes' ? 'eyes' : 'points';
   showAnchorHelp();
   changedPoints = false;
   cropEdited = false;
@@ -477,13 +479,14 @@ function syncViews() {
 }
 
 function syncScenario(restart: boolean) {
+  const alignment = anchorMode === 'auto' ? faceAlignment(operation, view.id) : null;
   const modeHint = anchorMode === 'manual'
     ? 'Укажите соответствующие точки или подгоните фото вручную.'
-    : anchorMode === 'auto' && eyeView(operation, view)
-      ? 'Автоопоры по меткам, уголкам глаз или верхнему контуру лица.'
-      : 'Автоопоры по меткам A/B. Без меток доступны ручные точки.';
+    : alignment?.anchors === 'forehead' ? 'Автоопоры по меткам A/B или контуру лба.'
+      : alignment ? 'Автоопоры по меткам, уголкам глаз или верхнему контуру лица.'
+        : 'Автоопоры по меткам A/B. Без меток доступны ручные точки.';
   el('profile-hint').textContent = `${modeHint} Стороны ракурса указаны со стороны пациента.`;
-  el('view-notice').textContent = (operation === 'rhinoplasty' || operation === 'smas'
+  el('view-notice').textContent = (operations[operation].face
     ? 'Разный поворот головы, высоту камеры или перспективу выравнивание не исправляет.' :
       'Разную позу, высоту камеры или перспективу выравнивание не исправляет.') +
     ' Если ракурсы отличаются, выберите другую пару.';

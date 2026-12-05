@@ -58,6 +58,21 @@ export function drawGuide(canvas: HTMLCanvasElement, operation: Operation, view:
     point(center + shoulderOffset, shoulderY);
     ctx.setLineDash([5, 7]);
     line(center + direction * sideWidth * .55, upper + 26, center + direction * sideWidth * .55, lower - 12);
+  } else if (operation === 'blepharoplasty' && close) {
+    const eyeY = 182;
+    const outline = (x: number, width: number) => {
+      ctx.beginPath();
+      ctx.ellipse(x, eyeY, width, 21, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    };
+    if (side) outline(160, 54);
+    else {
+      outline(100, direction < 0 ? 35 : 44);
+      outline(220, direction > 0 ? 35 : 44);
+    }
+    ctx.setLineDash([5, 7]);
+    line(30, eyeY, 290, eyeY);
+    if (!side) line(160 + direction * 24, 73, 160 + direction * 24, 259);
   } else if (view === 'basal' || view === 'superior') {
     const superior = view === 'superior';
     const limit = close ? 55 : 76;

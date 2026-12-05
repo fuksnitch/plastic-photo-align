@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { covers, identity, initialCrop, invert, map, solve, type Anchors } from '../src/alignment.ts';
-import { rhinoplastyFrontal as profile } from '../src/profile.ts';
+import { faceAlignment, rhinoplastyFrontal as profile } from '../src/profile.ts';
+import { fitForehead, matchFace, type Detection } from '../src/face-alignment.ts';
 
 const size = { width: 800, height: 800 };
 const source: Anchors = [{ x: 160, y: 330 }, { x: 420, y: 365 }];
@@ -57,8 +58,7 @@ test('labeled anchors support vertical placement and reject swapped corresponden
   assert.equal(solve(moved, [anchors[1], anchors[0]], size, size, minimum, 'labeled'), null);
 });
 
-test('upper-face fitting recovers a known similarity and rejects inconsistent forehead geometry', async () => {
-  const { fitForehead } = await import('../src/face-alignment.ts');
+test('upper-face fitting recovers a known similarity and rejects inconsistent forehead geometry', () => {
   const source = [{ x: 120, y: 170 }, { x: 160, y: 140 }, { x: 210, y: 130 },
     { x: 260, y: 140 }, { x: 300, y: 170 }];
   const transform = { a: 1.05, b: -0.07, tx: 28, ty: 15 };
@@ -71,4 +71,21 @@ test('upper-face fitting recovers a known similarity and rejects inconsistent fo
   target[2].y += 60;
   assert.equal(fitForehead(target, source), null);
   assert.equal(fitForehead([...source].reverse(), source), null);
+});
+
+test('eyelid alignment uses the forehead and rejects otherwise usable eye-corner anchors on their own', () => {
+  const forehead = [{ x: 180, y: 290 }, { x: 220, y: 245 }, { x: 280, y: 230 },
+    { x: 340, y: 245 }, { x: 380, y: 290 }];
+  const after: Detection = {
+    eyes: { anchors: source, yaw: 0 }, forehead: { points: forehead, yaw: 0 },
+    face: { x: 125, y: 170, width: 350, height: 450 }, framing: 'whole', yaw: 0, relit: false,
+  };
+  const before: Detection = {
+    ...after, forehead: { points: forehead.map(({ x, y }) => ({ x: x + 24, y })), yaw: 0 },
+  };
+  const alignment = faceAlignment('blepharoplasty', 'frontal')!;
+  const match = matchFace(before, after, size, size, alignment);
+  assert.equal(match?.kind, 'forehead');
+  assert.equal(match?.transform.tx, 24);
+  assert.equal(matchFace({ ...before, forehead: null }, after, size, size, alignment), null);
 });

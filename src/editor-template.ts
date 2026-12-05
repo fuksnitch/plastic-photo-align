@@ -17,7 +17,7 @@ export const template = `
         <strong>Лайв-фото</strong><span id="hint-live">Снять «До» и «После» с направляющими</span>
       </button>
       <button id="start-close" aria-label="${planLabels.close}" aria-describedby="hint-close">
-        <strong>${planLabels.close}</strong><span id="hint-close">Нос или зона операции крупно</span>
+        <strong>${planLabels.close}</strong><span id="hint-close">Зона операции крупно</span>
       </button>
       <button id="start-wide" aria-label="${planLabels.wide}" aria-describedby="hint-wide">
         <strong>${planLabels.wide}</strong><span id="hint-wide">Лицо целиком или область с окружением</span>

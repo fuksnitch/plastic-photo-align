@@ -4,7 +4,7 @@ import { adjust, center, centeredFit, covers, cropAt, identity, initialCrop, neu
 import { exportPairJpeg, paintBrandPreview } from './export-jpeg.ts';
 import { mountBrandEditor, type Branding } from './branding.ts';
 import { importPhoto, release } from './import-photo.ts';
-import { comparisonCrop, eyeView, operations, rhinoplastyFrontal, type Operation } from './profile.ts';
+import { comparisonCrop, faceAlignment, operations, rhinoplastyFrontal, type Operation } from './profile.ts';
 import { paintFrame } from './render.ts';
 import { seriesViewLabel, seriesViews, uniqueSeriesViews, viewsForOperation, type SeriesView } from './series.ts';
 import type { LiveComparison } from './live-series.ts';
@@ -94,6 +94,7 @@ const markup = `
     <h2 id="series-review-title">Результат</h2>
     <button id="series-edit" class="quiet" aria-pressed="false">Исправить результат</button>
   </div>
+  <p id="series-eyelid-note" class="profile-hint" hidden>Сверьте направление взгляда и положение век на кадрах «До» и «После».</p>
   <p id="series-export-status" class="profile-hint" role="status"></p>
   <div id="series-delivery" class="series-delivery"><div id="series-downloads" class="result-saving"></div></div>
   <details id="series-branding" class="brand-settings"></details>
@@ -123,8 +124,7 @@ function makePair(
   const scaleBase = centeredFit(before.photo, after.photo);
   let transform = markerTransform;
   let source: SeriesPair['source'] = 'markers';
-  const descriptor = operations[operation].views.find(option => option.id === view);
-  const supported = descriptor && eyeView(operation, descriptor);
+  const supported = faceAlignment(operation, view);
   if (!transform && supported) {
     const fit = matchFace(before.face, after.face, before.photo, after.photo, supported);
     if (fit) {
@@ -308,13 +308,15 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   function renderPairs() {
     const area = el('series-pairs');
     el('series-results').hidden = !pairs.size;
+    const eyelids = operation === 'blepharoplasty';
+    el('series-eyelid-note').hidden = !eyelids;
     syncOriginals();
     area.querySelectorAll('canvas').forEach(release);
     area.innerHTML = [...pairs].map(([id, pair]) => {
       const label = pairLabel(pair);
       const status = pair.source === 'markers' ? 'Выравнивание по меткам A/B' :
         pair.source === 'eyes' ? 'Выравнивание по внешним уголкам глаз' :
-        pair.source === 'forehead' ? 'Выравнивание по запасным опорам на лбу' :
+        pair.source === 'forehead' ? (eyelids ? 'Выравнивание по контуру лба' : 'Выравнивание по запасным опорам на лбу') :
           pair.framing.plan === 'close' ? 'Кадры отцентрированы. Проверьте масштаб съёмки.' : 'Кадры отцентрированы. Точные опоры не найдены.';
       const shadowNote = (pair.source === 'eyes' || pair.source === 'forehead') &&
         (pair.before.face?.relit || pair.after.face?.relit) ? ' · тени высветлены только для распознавания' : '';
