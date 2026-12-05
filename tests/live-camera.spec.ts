@@ -7,6 +7,8 @@ async function useSyntheticCamera(page: Page) {
   await page.addInitScript(() => {
     const state = { calls: 0, track: null as MediaStreamTrack | null };
     Object.assign(window, { cameraTest: state });
+    // The synthetic stream doesn't grant permission to enumerate the machine's cameras.
+    navigator.mediaDevices.enumerateDevices = async () => [];
     navigator.mediaDevices.getUserMedia = async constraints => {
       if (constraints?.audio !== false) throw new Error('Unexpected microphone request');
       state.calls++;
@@ -30,7 +32,10 @@ async function useSyntheticCamera(page: Page) {
       state.track = stream.getVideoTracks()[0];
       const frame = setInterval(() => {
         if (state.track?.readyState === 'ended') clearInterval(frame);
-        else draw();
+        else {
+          draw();
+          (state.track as CanvasCaptureMediaStreamTrack).requestFrame?.();
+        }
       }, 50);
       return stream;
     };
@@ -326,4 +331,106 @@ test('live review recovers the four missing views and exports all seven manually
   expect(Object.keys(unzipSync(await readFile((await download.path())!))).sort()).toEqual(
     angles.map(angle => `do-posle-${angle}.jpg`).sort(),
   );
+});
+
+async function useLensFixture(page: Page, mode: 'physical' | 'virtual' | 'ultra-only') {
+  await page.addInitScript(mode => {
+    const calls: { device: string; audio: boolean | MediaTrackConstraints | undefined }[] = [];
+    const stopped: string[] = [];
+    const zooms: ConstrainDouble[] = [];
+    const labels = {
+      front: 'Передняя камера',
+      main: 'Задняя камера',
+      ultra: 'Задняя сверхширокоугольная камера',
+      virtual: 'Back Triple Camera',
+      tele: 'Back Telephoto Camera',
+    };
+    const state = { calls, stopped, zooms, active: '', releaseMain: () => {} };
+    Object.assign(window, { lensTest: state });
+    const data = (key: keyof typeof labels) => ({ kind: 'videoinput', deviceId: key, label: labels[key], groupId: '' });
+    const makeStream = (id: keyof typeof labels) => {
+      let zoom = id === 'main' ? 1 : 0.5;
+      const stream = new MediaStream();
+      const track = {
+        label: labels[id],
+        getSettings: () => ({ deviceId: id, zoom }),
+        getCapabilities: () => ({ zoom: { min: 0.5, max: 4 } }),
+        getConstraints: () => ({}),
+        applyConstraints: async ({ zoom: value }: { zoom: ConstrainDouble }) => {
+          zooms.push(value);
+          if (typeof value === 'object' && value.exact) zoom = value.exact;
+        },
+        stop: () => { if (!stopped.includes(id)) stopped.push(id); },
+        addEventListener: () => {},
+      };
+      Object.defineProperties(stream, { getVideoTracks: { value: () => [track] }, getTracks: { value: () => [track] } });
+      state.active = id;
+      return stream;
+    };
+    Object.defineProperty(navigator, 'mediaDevices', { value: {
+      getUserMedia: async ({ video, audio }: MediaStreamConstraints) => {
+        const id = typeof video === 'object' && typeof video.deviceId === 'object' && !Array.isArray(video.deviceId) ?
+          video.deviceId.exact : null;
+        calls.push({ device: String(id ?? 'default'), audio });
+        if (id === 'main') return new Promise<MediaStream>(resolve => {
+          state.releaseMain = () => resolve(makeStream('main'));
+        });
+        return makeStream(mode === 'virtual' ? 'virtual' : 'ultra');
+      },
+      enumerateDevices: async () => mode === 'physical' ? [data('ultra'), data('front'), data('tele'), data('main')]
+        : [data('front'), data(mode === 'virtual' ? 'virtual' : 'ultra')],
+    } });
+    Object.defineProperty(HTMLVideoElement.prototype, 'play', { value: async () => {} });
+  }, mode);
+}
+
+async function lensState(page: Page) {
+  return page.evaluate(() => (window as unknown as {
+    lensTest: { calls: { device: string; audio: boolean }[]; stopped: string[]; zooms: ConstrainDouble[]; active: string };
+  }).lensTest);
+}
+
+test('live camera replaces the default 0.5× stream with the named main rear lens before preview', async ({ page }) => {
+  await useLensFixture(page, 'physical');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect.poll(async () => (await lensState(page)).calls).toEqual([
+    { device: 'default', audio: false }, { device: 'main', audio: false },
+  ]);
+  await expect(page.locator('#live-frame')).toBeHidden();
+  expect((await lensState(page)).stopped).toEqual(['ultra']);
+  await page.evaluate(() => (window as unknown as { lensTest: { releaseMain: () => void } }).lensTest.releaseMain());
+  await expect(page.locator('#live-capture')).toBeEnabled();
+  expect(await lensState(page)).toMatchObject({ active: 'main', zooms: [] });
+  await page.getByRole('button', { name: 'На главную' }).tap();
+  expect((await lensState(page)).stopped).toEqual(['ultra', 'main']);
+});
+
+test('a virtual rear camera with a normalized range is fixed to 1×', async ({ page }) => {
+  await useLensFixture(page, 'virtual');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect(page.locator('#live-capture')).toBeEnabled();
+  expect(await lensState(page)).toMatchObject({ calls: [{ device: 'default', audio: false }], active: 'virtual', zooms: [{ exact: 1 }] });
+});
+
+test('leaving during a lens switch stops the replacement stream when it arrives', async ({ page }) => {
+  await useLensFixture(page, 'physical');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect.poll(async () => (await lensState(page)).calls.length).toBe(2);
+  await page.getByRole('button', { name: 'На главную' }).tap();
+  await page.evaluate(() => (window as unknown as { lensTest: { releaseMain: () => void } }).lensTest.releaseMain());
+  await expect.poll(async () => (await lensState(page)).stopped).toEqual(['ultra', 'main']);
+  await expect(page.locator('#live-workspace')).toBeHidden();
+});
+
+test('live capture stays off when the browser exposes only the physical ultra-wide lens', async ({ page }) => {
+  await useLensFixture(page, 'ultra-only');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect(page.locator('#live-status')).toContainText('Не удалось включить основную камеру 1×');
+  await expect(page.locator('#live-capture')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Выбрать фото из галереи' })).toBeVisible();
+  expect(await lensState(page)).toMatchObject({ stopped: ['ultra'], zooms: [] });
 });

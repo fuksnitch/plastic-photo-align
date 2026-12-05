@@ -6,6 +6,7 @@ import { seriesViewLabel, viewsForOperation, type SeriesView } from './series.ts
 import { createLiveDraft } from './live-draft.ts';
 import { matchLiveSeries, selectLiveShots, type LiveComparison, type LiveSetup, type LiveShot, type Stage } from './live-series.ts';
 import { inspectSeriesPhoto } from './series-analysis.ts';
+import { MainCameraUnavailable, openMainRearCamera } from './camera-stream.ts';
 
 const stages = [
   { label: 'До', slug: 'do' },
@@ -73,6 +74,9 @@ function makeJpeg(source: CanvasImageSource, width: number, height: number, name
 }
 
 function cameraError(error: unknown) {
+  if (error instanceof MainCameraUnavailable) {
+    return 'Не удалось включить основную камеру 1×. Попробуйте ещё раз или выберите фото из галереи.';
+  }
   const name = error instanceof DOMException ? error.name : '';
   if (name === 'NotAllowedError' || name === 'SecurityError') {
     return 'Камера недоступна. Разрешите доступ к камере в настройках браузера или выберите фото из галереи.';
@@ -102,7 +106,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   let running = false;
   let starting = false;
   let stream: MediaStream | null = null;
-  let cameraTicket = 0;
+  let cameraRequest: AbortController | null = null;
   let busy = false;
   let scanning = false;
   let stage: Stage = 0;
@@ -314,7 +318,8 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   }
 
   function stopCamera() {
-    cameraTicket++;
+    cameraRequest?.abort();
+    cameraRequest = null;
     starting = false;
     running = false;
     stream?.getTracks().forEach(track => track.stop());
@@ -324,27 +329,27 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
 
   async function startCamera() {
     stopCamera();
-    const ticket = cameraTicket;
-    if (!navigator.mediaDevices?.getUserMedia) {
+    const media = navigator.mediaDevices;
+    if (!media?.getUserMedia) {
       message = 'Камера доступна в поддерживаемом браузере по защищённой ссылке HTTPS. Можно выбрать фото из галереи.';
       render();
       return;
     }
+    cameraRequest = new AbortController();
+    const { signal } = cameraRequest;
     starting = true;
     message = 'Ожидаем доступ к камере…';
     render();
     try {
-      const next = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } },
-      });
-      if (ticket !== cameraTicket) {
+      const next = await openMainRearCamera(media, signal);
+      if (!next) return;
+      if (signal.aborted) {
         next.getTracks().forEach(track => track.stop());
         return;
       }
       stream = next;
       next.getVideoTracks()[0]?.addEventListener('ended', () => {
-        if (ticket !== cameraTicket) return;
+        if (signal.aborted) return;
         stopCamera();
         message = 'Доступ к камере прервался. Включите её снова, чтобы продолжить.';
         render();
@@ -353,12 +358,12 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       el('frame').hidden = false;
       video.srcObject = next;
       await video.play();
-      if (ticket !== cameraTicket) return;
+      if (signal.aborted) return;
       starting = false;
       running = true;
       message = '';
     } catch (error) {
-      if (ticket !== cameraTicket) return;
+      if (signal.aborted) return;
       stopCamera();
       message = cameraError(error);
     }
