@@ -639,11 +639,11 @@ async function syntheticLogo(page: Page) {
 test('branding changes series labels, one caption, footer text and a removable watermark', async ({ page }) => {
   test.setTimeout(55_000);
   await page.addInitScript(() => {
-    const state = window as unknown as { exportedText: string[] };
+    const state = window as unknown as { exportedText: { text: string; font: string }[] };
     state.exportedText = [];
     const draw = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (text, x, y, width) {
-      if (this.canvas.width > 1000) state.exportedText.push(text);
+      if (this.canvas.width > 1000) state.exportedText.push({ text, font: this.font });
       if (width === undefined) draw.call(this, text, x, y);
       else draw.call(this, text, x, y, width);
     };
@@ -655,7 +655,7 @@ test('branding changes series labels, one caption, footer text and a removable w
   await page.locator('#series-input-1').setInputFiles(files);
   await expect(page.locator('#series-downloads a')).toHaveCount(4);
   const link = page.locator('[download="do-posle-frontal.jpg"]');
-  async function watermarkPixel() {
+  async function watermarkPixels() {
     return link.evaluate(async (anchor: HTMLAnchorElement) => {
       const img = new Image();
       img.src = anchor.href;
@@ -665,10 +665,12 @@ test('branding changes series labels, one caption, footer text and a removable w
       canvas.height = img.height;
       const context = canvas.getContext('2d')!;
       context.drawImage(img, 0, 0);
-      return { green: context.getImageData(1830, 1098, 1, 1).data[1], height: img.height };
+      // Both points are in the larger mark, outside the previous mark's footprint.
+      const green = [778, 1750].map(x => context.getImageData(x, 1074, 1, 1).data[1]);
+      return { green, height: img.height };
     });
   }
-  const unbranded = await watermarkPixel();
+  const unbranded = await watermarkPixels();
 
   const panel = page.locator('#series-branding');
   await panel.getByText('Подписи и логотип', { exact: true }).tap();
@@ -682,17 +684,20 @@ test('branding changes series labels, one caption, footer text and a removable w
   await expect(panel.getByRole('button', { name: 'Убрать логотип' })).toBeVisible();
   await expect(page.locator('#series-downloads a')).toHaveCount(4);
 
-  const branded = await watermarkPixel();
+  const branded = await watermarkPixels();
   expect(branded.height).toBeGreaterThan(unbranded.height);
-  expect(branded.green).toBeGreaterThan(unbranded.green + 20);
-  const texts = await page.evaluate(() => (window as unknown as { exportedText: string[] }).exportedText);
-  expect(texts.slice(-12)).toEqual([
+  branded.green.forEach((value, i) => expect(value).toBeGreaterThan(unbranded.green[i] + 20));
+  const texts = await page.evaluate(() => (window as unknown as { exportedText: { text: string; font: string }[] }).exportedText);
+  expect(texts.slice(-12).map(entry => entry.text)).toEqual([
     'До коррекции', 'После коррекции', 'Анфас', 'clinic.example / @doctor',
     'До коррекции', 'После коррекции', 'Контроль через неделю', 'clinic.example / @doctor',
     'До коррекции', 'После коррекции', 'Правый полупрофиль', 'clinic.example / @doctor',
   ]);
 
+  expect(texts.slice(-4).map(entry => parseFloat(entry.font.split('px')[0].split(' ').at(-1)!))).toEqual([48, 48, 38, 39]);
+
   await panel.getByRole('button', { name: 'Убрать логотип' }).tap();
   await expect(page.locator('#series-downloads a')).toHaveCount(4);
-  expect(Math.abs((await watermarkPixel()).green - unbranded.green)).toBeLessThan(4);
+  const restored = await watermarkPixels();
+  restored.green.forEach((value, i) => expect(Math.abs(value - unbranded.green[i])).toBeLessThan(4));
 });

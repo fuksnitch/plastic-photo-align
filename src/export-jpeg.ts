@@ -7,6 +7,9 @@ import { paintFrame } from './render.ts';
 const quality = 0.94;
 const filename = { pair: 'do-posle.jpg', before: 'do.jpg', after: 'posle.jpg' };
 const gutter = 12;
+const labelFont = '600 48px system-ui, sans-serif';
+const captionFont = '500 38px system-ui, sans-serif';
+const footerFont = '500 39px system-ui, sans-serif';
 export type Jpegs = Record<keyof typeof filename, File>;
 
 function encode(canvas: HTMLCanvasElement, name: string) {
@@ -20,7 +23,7 @@ function encode(canvas: HTMLCanvasElement, name: string) {
 
 function watermark(context: CanvasRenderingContext2D, logo: Appearance['logo'], x: number, width: number, height: number) {
   if (!logo?.width || !logo.height) return;
-  const ratio = Math.min(width * 0.18 / logo.width, height * 0.13 / logo.height);
+  const ratio = Math.min(width * 0.23 / logo.width, height * 0.17 / logo.height);
   const margin = Math.min(width, height) * 0.025;
   const w = ratio * logo.width;
   const h = ratio * logo.height;
@@ -31,7 +34,7 @@ function watermark(context: CanvasRenderingContext2D, logo: Appearance['logo'], 
 }
 
 function footerLines(context: CanvasRenderingContext2D, text: string, width: number) {
-  context.font = '500 30px system-ui, sans-serif';
+  context.font = footerFont;
   const characters = [...text.trim()];
   let line = '';
   for (let i = 0; i < characters.length; i++) {
@@ -53,7 +56,7 @@ function compose(
   const lines = footerLines(context, appearance.footer, totalWidth);
   const caption = appearance.caption.trim();
   const baseFooter = caption ? 132 : 86;
-  const totalHeight = height + baseFooter + (lines.length ? 16 + 39 * lines.length : 0);
+  const totalHeight = height + baseFooter + (lines.length ? 16 + 48 * lines.length : 0);
   canvas.width = Math.ceil(totalWidth * scale);
   canvas.height = Math.ceil(totalHeight * scale);
 
@@ -62,22 +65,23 @@ function compose(
   context.fillRect(0, 0, totalWidth, totalHeight);
   context.drawImage(left, 0, 0, width, height);
   context.drawImage(right, width + gutter, 0, width, height);
+  watermark(context, appearance.logo, 0, width, height);
   watermark(context, appearance.logo, width + gutter, width, height);
   context.textAlign = 'center';
   context.textBaseline = 'middle';
-  context.font = '500 36px system-ui, sans-serif';
+  context.font = labelFont;
   context.fillStyle = '#fff';
   context.fillText(appearance.before, width / 2, height + 43, width - 48);
   context.fillText(appearance.after, width * 1.5 + gutter, height + 43, width - 48);
   if (caption) {
-    context.font = '500 29px system-ui, sans-serif';
+    context.font = captionFont;
     context.fillStyle = '#dce4e5';
     context.fillText(caption, totalWidth / 2, height + 98, totalWidth - 72);
   }
   if (lines.length) {
-    context.font = '500 30px system-ui, sans-serif';
+    context.font = footerFont;
     context.fillStyle = '#dce4e5';
-    lines.forEach((line, index) => context.fillText(line, totalWidth / 2, height + baseFooter + 27 + index * 39, totalWidth - 72));
+    lines.forEach((line, index) => context.fillText(line, totalWidth / 2, height + baseFooter + 32 + index * 48, totalWidth - 72));
   }
   context.resetTransform();
 }
