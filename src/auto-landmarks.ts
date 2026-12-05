@@ -50,7 +50,7 @@ function eyeHasDetail(context: CanvasRenderingContext2D, upper: Point, lower: Po
   return false;
 }
 
-function readFace(landmarks: NormalizedLandmark[], photo: HTMLCanvasElement, view: EyeView): Detection | null {
+function readFace(landmarks: NormalizedLandmark[], photo: HTMLCanvasElement, view: EyeView | 'any'): Detection | null {
   const size = photo;
   const point = (index: number) => ({
     x: landmarks[index].x * size.width,
@@ -95,7 +95,7 @@ export function closeDetector() {
 
 export async function getDetector() {
   const landmarker = await loadModel();
-  return (photo: HTMLCanvasElement, view: EyeView = 'frontal') => {
+  return (photo: HTMLCanvasElement, view: EyeView | 'any' = 'frontal') => {
     const faces = landmarker.detect(photo).faceLandmarks;
     if (faces.length !== 1) return null;
     return readFace(faces[0], photo, view);

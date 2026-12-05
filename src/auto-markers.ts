@@ -1,9 +1,14 @@
 import { AR } from './vendor/aruco.mjs';
 import { distance, solve, type Anchors, type Point, type Transform } from './alignment.ts';
 import { release } from './import-photo.ts';
+import { seriesMarkers, seriesViews, type SeriesView } from './series.ts';
 
-const ids = [17, 42] as const;
+const markerPairs: { view: SeriesView | null; ids: readonly [number, number] }[] = [
+  { view: null, ids: [17, 42] },
+  ...seriesViews.map(view => ({ view, ids: seriesMarkers[view] })),
+];
 type MarkerPoint = { center: Point; size: number };
+export type MarkerPair = { view: SeriesView | null; points: [MarkerPoint, MarkerPoint] };
 export type MarkerAlignment = { anchors: [Anchors, Anchors]; transform: Transform };
 
 function readMarker(corners: Point[], width: number, height: number): MarkerPoint | null {
@@ -27,7 +32,7 @@ function readMarker(corners: Point[], width: number, height: number): MarkerPoin
   return { center: { x: a.x + t * ac.x, y: a.y + t * ac.y }, size: Math.sqrt(Math.abs(diagonalCross) / 2) };
 }
 
-function findMarkers(photo: HTMLCanvasElement): [MarkerPoint, MarkerPoint] | null {
+export function readMarkerPair(photo: HTMLCanvasElement): MarkerPair | null {
   const scale = Math.min(1, 1280 / Math.max(photo.width, photo.height));
   const frame = document.createElement('canvas');
   frame.width = Math.max(1, Math.ceil(photo.width * scale));
@@ -46,25 +51,37 @@ function findMarkers(photo: HTMLCanvasElement): [MarkerPoint, MarkerPoint] | nul
       const marker = readMarker(sameId[0].corners, frame.width, frame.height);
       return marker && { center: { x: marker.center.x / scale, y: marker.center.y / scale }, size: marker.size / scale };
     };
-    const [a, b] = ids.map(read);
-    return a && b ? [a, b] : null;
+    const pairs = markerPairs.flatMap(({ view, ids }) => {
+      const [a, b] = ids.map(read);
+      return a && b ? [{ view, points: [a, b] as [MarkerPoint, MarkerPoint] }] : [];
+    });
+    return pairs.length === 1 ? pairs[0] : null;
   } finally {
     release(frame);
   }
 }
 
 export function markerAlignment(before: HTMLCanvasElement, after: HTMLCanvasElement, minimum: number): MarkerAlignment | null {
-  const first = findMarkers(before);
-  if (!first) return null;
-  const second = findMarkers(after);
-  if (!second) return null;
+  const first = readMarkerPair(before);
+  const second = first && readMarkerPair(after);
+  return matchMarkers(first, second, before, after, minimum);
+}
 
-  const anchors: [Anchors, Anchors] = [[first[0].center, first[1].center], [second[0].center, second[1].center]];
+export function matchMarkers(
+  first: MarkerPair | null, second: MarkerPair | null,
+  before: HTMLCanvasElement, after: HTMLCanvasElement, minimum: number,
+): MarkerAlignment | null {
+  if (!first || !second || first.view !== second.view) return null;
+
+  const anchors: [Anchors, Anchors] = [
+    [first.points[0].center, first.points[1].center],
+    [second.points[0].center, second.points[1].center],
+  ];
   const transform = solve(...anchors, before, after, minimum, 'labeled');
   if (!transform) return null;
   const scale = Math.hypot(transform.a, transform.b);
-  const consistent = first.every((marker, index) => {
-    const relative = marker.size / (second[index].size * scale);
+  const consistent = first.points.every((marker, index) => {
+    const relative = marker.size / (second.points[index].size * scale);
     return relative >= 0.76 && relative <= 1.31;
   });
   return consistent ? { anchors, transform } : null;

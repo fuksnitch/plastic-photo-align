@@ -11,6 +11,7 @@ import {
   comparisonCrop, eyeView, operations, rhinoplastyFrontal,
   type AnchorMode, type Operation, type View,
 } from './profile.ts';
+import { mountSeries } from './series-editor.ts';
 import type { Detection } from './auto-landmarks.ts';
 
 document.querySelector('#app')!.innerHTML = template;
@@ -144,8 +145,7 @@ function renderPreview() {
   const pair = photos();
   const ready = Boolean(pair && crop);
   el('editor').hidden = el('save').hidden = !ready;
-  button('clear').disabled = !slots.some(slot => slot.photo || slot.loading) &&
-    !slots.some((_, i) => el(`import-message-${i}`).textContent);
+  syncClear();
   if (!pair || !crop) return;
 
   const transform = currentTransform(pair);
@@ -589,9 +589,26 @@ button('export').addEventListener('click', async () => {
   }
 });
 
+function syncClear() {
+  button('clear').disabled = !series.hasContent() && !slots.some(slot => slot.photo || slot.loading) &&
+    !slots.some((_, i) => el(`import-message-${i}`).textContent);
+}
+
+const series = mountSeries(el('series-workspace'), syncClear);
+function setWorkspace(showSeries: boolean) {
+  el('pair-workspace').hidden = showSeries;
+  el('series-workspace').hidden = !showSeries;
+  button('mode-pair').setAttribute('aria-pressed', String(!showSeries));
+  button('mode-series').setAttribute('aria-pressed', String(showSeries));
+}
+
+button('mode-pair').addEventListener('click', () => setWorkspace(false));
+button('mode-series').addEventListener('click', () => setWorkspace(true));
+
 button('clear').addEventListener('click', () => {
   revision++;
   releaseDetector?.();
+  series.clear();
   slots.forEach((slot, i) => {
     slot.ticket++;
     release(slot.photo);

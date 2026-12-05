@@ -16,14 +16,17 @@ function encode(canvas: HTMLCanvasElement, name: string) {
   });
 }
 
-export async function exportJpegs(before: HTMLCanvasElement, after: HTMLCanvasElement, transform: Transform, crop: Rect): Promise<Jpegs> {
+async function renderJpegs(
+  before: HTMLCanvasElement, after: HTMLCanvasElement, transform: Transform, crop: Rect,
+  name: string, individual: boolean, caption?: string,
+) {
   if (!covers(before, identity, crop) || !covers(after, transform, crop)) throw new Error('Измените обрезку перед экспортом.');
   const left = document.createElement('canvas');
   const right = document.createElement('canvas');
   const pair = document.createElement('canvas');
   const { width, height } = comparisonCrop;
   const gutter = 12;
-  const footer = 86;
+  const footer = caption ? 132 : 86;
   left.width = right.width = width;
   left.height = right.height = height;
   pair.width = width * 2 + gutter;
@@ -40,13 +43,30 @@ export async function exportJpegs(before: HTMLCanvasElement, after: HTMLCanvasEl
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     context.fillStyle = '#ffffff';
-    context.fillText('До', width / 2, height + footer / 2);
-    context.fillText('После', width * 1.5 + gutter, height + footer / 2);
+    context.fillText('До', width / 2, height + 43);
+    context.fillText('После', width * 1.5 + gutter, height + 43);
+    if (caption) {
+      context.font = '500 29px system-ui, sans-serif';
+      context.fillStyle = '#dce4e5';
+      context.fillText(caption, pair.width / 2, height + 98);
+    }
+    if (!individual) return { pair: await encode(pair, name) };
     const [pairFile, beforeFile, afterFile] = await Promise.all([
-      encode(pair, filename.pair), encode(left, filename.before), encode(right, filename.after),
+      encode(pair, name), encode(left, filename.before), encode(right, filename.after),
     ]);
     return { pair: pairFile, before: beforeFile, after: afterFile };
   } finally {
     [left, right, pair].forEach(release);
   }
+}
+
+export async function exportJpegs(before: HTMLCanvasElement, after: HTMLCanvasElement, transform: Transform, crop: Rect): Promise<Jpegs> {
+  const files = await renderJpegs(before, after, transform, crop, filename.pair, true);
+  return { pair: files.pair, before: files.before!, after: files.after! };
+}
+
+export async function exportPairJpeg(
+  before: HTMLCanvasElement, after: HTMLCanvasElement, transform: Transform, crop: Rect, name: string, caption: string,
+) {
+  return (await renderJpegs(before, after, transform, crop, name, false, caption)).pair;
 }

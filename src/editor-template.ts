@@ -12,15 +12,21 @@ export const template = `
 <main>
   <section class="intro"><h1>Фото до/после</h1>
   <p>Сопоставьте два снимка и сохраните их в одной обрезке.</p></section>
+  <div class="segmented workspace-tabs" role="group" aria-label="Режим работы">
+    <button id="mode-pair" aria-pressed="true">Одна пара</button>
+    <button id="mode-series" aria-pressed="false">Серия из 6 фото</button>
+  </div>
+  <div id="series-workspace" hidden></div>
+  <div id="pair-workspace">
   <section class="card" aria-labelledby="import-title">
     <h2 id="import-title">Пара фотографий</h2>
     <div class="profile-settings">
       <label for="operation">Операция
-        <select id="operation">${Object.entries(operations).map(([id, entry]) => `<option value="${id}">${entry.label}</option>`).join('')}</select>
+        <select id="operation" aria-label="Операция">${Object.entries(operations).map(([id, entry]) => `<option value="${id}">${entry.label}</option>`).join('')}</select>
       </label>
-      <label for="view">Ракурс<select id="view"></select></label>
+      <label for="view">Ракурс<select id="view" aria-label="Ракурс"></select></label>
       <label for="anchor-mode">Опоры
-        <select id="anchor-mode">${Object.entries(anchorModes).map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}</select>
+        <select id="anchor-mode" aria-label="Опоры">${Object.entries(anchorModes).map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}</select>
       </label>
     </div>
     <p id="profile-hint" class="profile-hint"></p>
@@ -93,4 +99,5 @@ export const template = `
     <p id="export-status" role="status"></p>
     <div id="downloads" hidden></div>
   </section>
+  </div>
 </main>`;

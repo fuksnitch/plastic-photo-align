@@ -28,7 +28,7 @@ async function withImage(file: File, use: (source: CanvasImageSource, width: num
   }
 }
 
-export async function importPhoto(file: File) {
+export async function importPhoto(file: File, maxEdge = MAX_EDGE) {
   if (!file.size) throw new Error('Файл пуст. Выберите другое фото.');
   const bytes = new Uint8Array(await file.slice(0, 32).arrayBuffer());
   const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
@@ -42,7 +42,7 @@ export async function importPhoto(file: File) {
   try {
     return await withImage(file, (source, width, height) => {
       if (!width || !height) throw new Error('Invalid dimensions');
-      const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
+      const scale = Math.min(1, maxEdge / Math.max(width, height));
       const photo = document.createElement('canvas');
       photo.width = Math.max(1, Math.round(width * scale));
       photo.height = Math.max(1, Math.round(height * scale));

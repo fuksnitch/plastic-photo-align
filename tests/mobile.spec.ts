@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { unzipSync } from 'fflate';
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 const synthetic = fixture('synthetic-face.jpg');
@@ -199,8 +200,8 @@ test('a synthetic portrait with covered eyes does not produce automatic alignmen
   await expect(page.getByText('Ручная подгонка «После»', { exact: true })).toBeVisible();
 });
 
-async function markerPhoto(page: Page, change: boolean, duplicate = false, missing = false) {
-  const sheet = await page.locator('.marker-download').getAttribute('href');
+async function markerPhoto(page: Page, change: boolean, duplicate = false, missing = false, seriesView?: string) {
+  const sheet = seriesView ? `/markers/series-${seriesView}.png` : await page.locator('.marker-download').getAttribute('href');
   expect(sheet).toBeTruthy();
   const base = await page.evaluate(async ({ sheet, change, duplicate, missing }) => {
     const image = new Image();
@@ -234,8 +235,8 @@ test('rotated and scaled ArUco anchors align a torso scenario without requesting
     if (request.url().includes('/mediapipe/')) modelRequests.push(request.url());
   });
   await page.goto('/');
-  await page.getByLabel('Операция').selectOption('abdomen');
-  await page.getByLabel('Ракурс').selectOption('profile-right');
+  await page.getByLabel('Операция', { exact: true }).selectOption('abdomen');
+  await page.getByLabel('Ракурс', { exact: true }).selectOption('profile-right');
   await page.locator('#photo-0').setInputFiles(await markerPhoto(page, false));
   await page.locator('#photo-1').setInputFiles(await markerPhoto(page, true));
   await expect(page.locator('#auto-status')).toContainText('выравнивание по меткам A и B');
@@ -280,7 +281,7 @@ test('missing and duplicated marker IDs require manual comparison', async ({ pag
 test('quarter views accept matching visible eyes and reject the opposite side', async ({ page }) => {
   await page.goto('/');
   const threeQuarter = fixture('synthetic-quarter.jpg');
-  await page.getByLabel('Ракурс').selectOption('quarter-left');
+  await page.getByLabel('Ракурс', { exact: true }).selectOption('quarter-left');
   await page.locator('#photo-0').setInputFiles(threeQuarter);
   await page.locator('#photo-1').setInputFiles(await changedPortrait(page, threeQuarter));
   await expect(page.locator('#auto-status')).toContainText('выравнивание по внешним уголкам глаз', { timeout: 22_000 });
@@ -288,7 +289,7 @@ test('quarter views accept matching visible eyes and reject the opposite side', 
   await page.locator('#photo-1').setInputFiles(await changedPortrait(page, threeQuarter, true));
   await expect(page.locator('#auto-status')).toContainText('Не удалось подобрать надёжные опоры', { timeout: 22_000 });
 
-  await page.getByLabel('Ракурс').selectOption('quarter-right');
+  await page.getByLabel('Ракурс', { exact: true }).selectOption('quarter-right');
   await page.locator('#photo-0').setInputFiles(await changedPortrait(page, threeQuarter, true, false));
   await expect(page.locator('#auto-status')).toContainText('выравнивание по внешним уголкам глаз', { timeout: 22_000 });
   await page.getByRole('button', { name: 'Подготовить JPEG' }).tap();
@@ -297,8 +298,8 @@ test('quarter views accept matching visible eyes and reject the opposite side', 
 
 test('each operation exposes its supported angles', async ({ page }) => {
   await page.goto('/');
-  const operation = page.getByLabel('Операция');
-  const view = page.getByLabel('Ракурс');
+  const operation = page.getByLabel('Операция', { exact: true });
+  const view = page.getByLabel('Ракурс', { exact: true });
   await expect(view.locator('option')).toHaveCount(6);
   await expect(view.locator('option[value="basal"]')).toHaveText('Базальный вид');
   await operation.selectOption('smas');
@@ -309,4 +310,78 @@ test('each operation exposes its supported angles', async ({ page }) => {
     await expect(view.locator('option')).toHaveCount(5);
     await expect(view.locator('option[value="profile-left"]')).toHaveText('Слева сбоку');
   }
+});
+
+test('series sorts six shuffled rhinoplasty photos and exports three composites in one ZIP', async ({ page }) => {
+  test.setTimeout(55_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Серия из 6 фото' }).tap();
+  const quarter = fixture('synthetic-quarter.jpg');
+  const right = await changedPortrait(page, quarter, true, false);
+  await page.locator('#series-input-0').setInputFiles([right, await changedPortrait(page, synthetic, false, false), await changedPortrait(page, quarter, false, false)]);
+  await page.locator('#series-input-1').setInputFiles([
+    await changedPortrait(page, quarter), await changedPortrait(page, quarter, true), await changedPortrait(page),
+  ]);
+  await expect(page.locator('.series-pair')).toHaveCount(3, { timeout: 25_000 });
+  await expect(page.getByLabel('Ракурс фото 1, До')).toHaveValue('quarter-right');
+  await expect(page.getByLabel('Ракурс фото 1, После')).toHaveValue('quarter-left');
+  await expect(page.getByText('Выравнивание по внешним уголкам глаз', { exact: true })).toHaveCount(3);
+  await page.getByRole('button', { name: 'Подготовить 3 JPEG' }).tap();
+  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 8000 }),
+    page.getByText('Скачать три JPEG одним ZIP', { exact: true }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('do-posle-seriya.zip');
+  const archive = unzipSync(new Uint8Array(await readFile((await download.path())!)));
+  expect(Object.keys(archive).sort()).toEqual(['do-posle-frontal.jpg', 'do-posle-quarter-left.jpg', 'do-posle-quarter-right.jpg']);
+  for (const data of Object.values(archive)) {
+    expect([...data.slice(0, 2)]).toEqual([0xff, 0xd8]);
+    expect(Buffer.from(data).includes(Buffer.from('Exif\0\0'))).toBe(false);
+  }
+  await page.getByRole('button', { name: 'Очистить' }).tap();
+  await expect(page.locator('#series-results')).toBeHidden();
+  await expect(page.locator('#series-downloads a')).toHaveCount(0);
+});
+
+test('series identifies torso angles by angle-specific marker sets and exports without a face model', async ({ page }) => {
+  const modelRequests: string[] = [];
+  page.on('request', request => { if (request.url().includes('/mediapipe/')) modelRequests.push(request.url()); });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Серия из 6 фото' }).tap();
+  await page.getByLabel('Операция для серии').selectOption('breast');
+  const views = ['quarter-left', 'frontal', 'quarter-right'];
+  const first = await Promise.all(views.map(view => markerPhoto(page, false, false, false, view)));
+  const second = await Promise.all([...views].reverse().map(view => markerPhoto(page, true, false, false, view)));
+  await page.locator('#series-input-0').setInputFiles(first);
+  await page.locator('#series-input-1').setInputFiles(second);
+  await expect(page.locator('.series-pair')).toHaveCount(3, { timeout: 20_000 });
+  await expect(page.getByLabel('Ракурс фото 1, До')).toHaveValue('quarter-left');
+  await expect(page.getByLabel('Ракурс фото 1, После')).toHaveValue('quarter-right');
+  await expect(page.getByText('Выравнивание по меткам A/B', { exact: true })).toHaveCount(3);
+  await page.getByRole('button', { name: 'Подготовить 3 JPEG' }).tap();
+  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  expect(modelRequests).toEqual([]);
+});
+
+test('unmarked torso series requires explicit angle assignments and review', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Серия из 6 фото' }).tap();
+  await page.getByLabel('Операция для серии').selectOption('abdomen');
+  await page.locator('#series-input-0').setInputFiles([synthetic, synthetic, synthetic]);
+  await page.locator('#series-input-1').setInputFiles([synthetic, synthetic, synthetic]);
+  await expect(page.locator('#series-status')).toContainText('Укажите ракурс');
+  await expect(page.locator('#series-results')).toBeHidden();
+  for (const side of ['До', 'После']) {
+    for (const [index, angle] of ['frontal', 'quarter-left', 'quarter-right'].entries()) {
+      await page.getByLabel(`Ракурс фото ${index + 1}, ${side}`).selectOption(angle);
+    }
+  }
+  await expect(page.locator('.series-pair')).toHaveCount(3);
+  await expect(page.getByRole('button', { name: 'Подготовить 3 JPEG' })).toBeDisabled();
+  for (const check of await page.getByText('Я проверил эту пару', { exact: true }).all()) {
+    await check.tap();
+  }
+  await page.getByRole('button', { name: 'Подготовить 3 JPEG' }).tap();
+  await expect(page.locator('#series-downloads a')).toHaveCount(4);
 });
