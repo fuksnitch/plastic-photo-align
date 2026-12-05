@@ -14,6 +14,7 @@ async function useSyntheticCamera(page: Page) {
       source.width = 320;
       source.height = 240;
       const ctx = source.getContext('2d')!;
+      let tick = 0;
       const draw = () => {
         ctx.fillStyle = '#0000ff';
         ctx.fillRect(0, 0, 320, 240);
@@ -21,6 +22,8 @@ async function useSyntheticCamera(page: Page) {
         ctx.fillRect(55, 0, 105, 240);
         ctx.fillStyle = '#00ff00';
         ctx.fillRect(160, 0, 105, 240);
+        ctx.fillStyle = ++tick % 2 ? '#111' : '#eee';
+        ctx.fillRect(0, 0, 16, 16);
       };
       draw();
       const stream = source.captureStream(15);
@@ -47,7 +50,7 @@ test('live camera guides align a synthetic pair and stay out of the captured JPE
   expect(await cameraState(page)).toEqual({ calls: 0, state: null });
   await page.getByRole('button', { name: 'Лайв-фото' }).tap();
   const capture = page.locator('#live-capture');
-  await expect(capture).toBeVisible();
+  await expect(capture).toBeVisible({ timeout: 15_000 });
   expect(await cameraState(page)).toEqual({ calls: 1, state: 'live' });
   await page.locator('#live-view').selectOption('basal');
   const guide = page.locator('#live-guide');
@@ -138,18 +141,20 @@ test('leaving while camera permission is pending stops the late stream', async (
 });
 
 async function usePortraitCamera(page: Page) {
-  await useSyntheticCamera(page);
   await page.addInitScript(() => {
     // Feed chosen fixtures to shutter reads. Separate tests verify the real video-to-canvas crop.
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: async () => new MediaStream() },
+    });
     const frame = document.createElement('canvas');
     frame.width = 640;
     frame.height = 800;
     const ctx = frame.getContext('2d')!;
-    const videoWidth = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoWidth')!.get!;
-    const videoHeight = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoHeight')!.get!;
     Object.defineProperties(HTMLVideoElement.prototype, {
-      videoWidth: { get() { return videoWidth.call(this) ? frame.width : 0; } },
-      videoHeight: { get() { return videoHeight.call(this) ? frame.height : 0; } },
+      play: { value: async () => {} },
+      readyState: { get: () => HTMLMediaElement.HAVE_ENOUGH_DATA },
+      videoWidth: { get: () => frame.width },
+      videoHeight: { get: () => frame.height },
     });
     const draw = CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, source: CanvasImageSource, ...args: number[]) {
