@@ -47,7 +47,7 @@ export const operations = {
   },
   abdomen: {
     label: 'Живот',
-    views: bodyViews,
+    views: [...bodyViews, { id: 'rear', label: 'Сзади' }],
     anchorHint: 'Выбирайте ориентиры вне области живота и проверьте, что положение корпуса совпадает.',
   },
 } as const;

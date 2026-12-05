@@ -41,6 +41,7 @@ export function drawGuide(canvas: HTMLCanvasElement, operation: Operation, view:
   };
 
   if (operation === 'breast' || operation === 'abdomen') {
+    const rear = view === 'rear';
     const sideWidth = side ? 57 : direction ? 78 : close ? 119 : 99;
     const center = 160 + direction * 21;
     const upper = operation === 'breast' ? (close ? 92 : 115) : (close ? 62 : 92);
@@ -51,8 +52,10 @@ export function drawGuide(canvas: HTMLCanvasElement, operation: Operation, view:
     ctx.quadraticCurveTo(center, upper + 12, center + 28, upper);
     ctx.bezierCurveTo(center + sideWidth + 6, upper + 12, center + sideWidth + 13, 232, center + sideWidth - 16, lower);
     ctx.stroke();
-    point(center - sideWidth + 15, upper + 39);
-    point(center + sideWidth - 15, upper + 39);
+    const shoulderOffset = rear ? sideWidth - 27 : sideWidth - 15;
+    const shoulderY = upper + (rear ? 57 : 39);
+    point(center - shoulderOffset, shoulderY);
+    point(center + shoulderOffset, shoulderY);
     ctx.setLineDash([5, 7]);
     line(center + direction * sideWidth * .55, upper + 26, center + direction * sideWidth * .55, lower - 12);
   } else if (view === 'basal' || view === 'superior') {

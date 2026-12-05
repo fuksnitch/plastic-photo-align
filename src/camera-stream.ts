@@ -18,28 +18,17 @@ function ultraWideLens(label: string) {
   return /ultra\s*wide|ultraweit|ultra\s*grand\s*angle|gran\s*angular\s*ultra|(?:сверх|ультра)\s*широк|0[.,]5\s*[xх×]/i.test(lensName(label));
 }
 
-function includesUltraWide(label: string) {
-  return /triple|dual wide|тройн|тр[её]хкамер|двойн.*широк/i.test(lensName(label));
+function switchingLens(label: string) {
+  return /\b(?:triple|dual|multi|auto macro)\b|(?:back|rear).*virtual|тройн|тр[её]хкамер|двойн|сдвоенн|автомакро|виртуальн/i.test(lensName(label));
 }
 
-async function confirmNormalZoom(track: MediaStreamTrack, label: string) {
-  if (ultraWideLens(label)) throw new MainCameraUnavailable();
-  const settings = track.getSettings() as CameraSettings;
-  const virtualWithUltraWide = includesUltraWide(label);
-  if (!virtualWithUltraWide && !(settings.zoom !== undefined && settings.zoom < 0.99)) return;
+export function isFixedCamera(track: MediaStreamTrack, expectedDeviceId?: string, listedLabel = '') {
+  const { deviceId, zoom } = track.getSettings() as CameraSettings;
   const range = (track.getCapabilities?.() as CameraCapabilities | undefined)?.zoom;
-  // Only use zoom when the browser exposes an explicitly sub-1× range. A plain 1× can be native 0.5× on a virtual device.
-  if (!(range && range.min !== undefined && range.min < 1 && range.max !== undefined && range.max >= 1)) {
-    throw new MainCameraUnavailable();
-  }
-  try {
-    const constraints = { ...track.getConstraints(), zoom: { exact: 1 } };
-    await track.applyConstraints(constraints);
-  } catch {
-    throw new MainCameraUnavailable();
-  }
-  const zoom = (track.getSettings() as CameraSettings).zoom;
-  if (zoom === undefined || Math.abs(zoom - 1) > 0.025) throw new MainCameraUnavailable();
+  // A 1× constraint does not lock the physical lens of a composite camera during close focus.
+  return !(deviceId && expectedDeviceId && deviceId !== expectedDeviceId) &&
+    ![track.label, listedLabel].some(label => ultraWideLens(label) || switchingLens(label)) &&
+    !(zoom !== undefined && zoom < 0.99) && !(range?.min !== undefined && range.min < 0.99);
 }
 
 export async function openMainRearCamera(media: MediaDevices, signal: AbortSignal) {
@@ -63,29 +52,26 @@ export async function openMainRearCamera(media: MediaDevices, signal: AbortSigna
       keep = true;
       return stream;
     }
-    const { deviceId, zoom } = track.getSettings() as CameraSettings;
-    let label = track.label;
-    if (!mainRearLens(label) || (zoom !== undefined && zoom < 0.99)) {
-      // Browsers usually reveal lens labels only after video permission has been granted.
-      const devices = await media.enumerateDevices?.().catch(() => []);
+    const { deviceId } = track.getSettings();
+    // The camera list usually has readable lens labels after permission is granted.
+    const devices = await media.enumerateDevices?.().catch(() => []);
+    if (signal.aborted) return null;
+    const videos = devices?.filter(device => device.kind === 'videoinput') ?? [];
+    const initialLabel = videos.find(device => device.deviceId === deviceId)?.label;
+    const initialFixed = isFixedCamera(track, undefined, initialLabel);
+    const main = videos.find(device => device.deviceId && mainRearLens(device.label) &&
+      (device.deviceId !== deviceId || initialFixed));
+    if (main) {
+      // Even if the default looks like 1×, open the individual device explicitly. iOS may allow one active capture.
+      release();
+      try { stream = await request(main.deviceId); }
+      catch { throw new MainCameraUnavailable(); }
       if (signal.aborted) return null;
-      const main = devices?.find(device => device.kind === 'videoinput' && device.deviceId && mainRearLens(device.label));
-      if (main && main.deviceId !== deviceId) {
-        // iOS may allow only one active capture at a time.
-        release();
-        try { stream = await request(main.deviceId); }
-        catch { throw new MainCameraUnavailable(); }
-        if (signal.aborted) return null;
-        track = stream.getVideoTracks()[0];
-        if (!track) throw new MainCameraUnavailable();
-        const actualId = track.getSettings().deviceId;
-        if (actualId && actualId !== main.deviceId) throw new MainCameraUnavailable();
-        label = track.label || main.label;
-      } else if (!label) {
-        label = devices?.find(device => device.kind === 'videoinput' && device.deviceId === deviceId)?.label ?? '';
-      }
+      track = stream.getVideoTracks()[0];
+      if (!track || !isFixedCamera(track, main.deviceId, main.label)) throw new MainCameraUnavailable();
+    } else if (!initialFixed) {
+      throw new MainCameraUnavailable();
     }
-    await confirmNormalZoom(track, label);
     if (signal.aborted) return null;
     keep = true;
     return stream;

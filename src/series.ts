@@ -1,9 +1,9 @@
-import { operations, type EyeView, type Operation } from './profile.ts';
+import { operations, type EyeView, type Operation, type View } from './profile.ts';
 
 export const seriesViews = [
-  'frontal', 'quarter-left', 'quarter-right', 'profile-left', 'profile-right', 'basal', 'superior',
-] as const;
-export type SeriesView = typeof seriesViews[number];
+  'frontal', 'quarter-left', 'quarter-right', 'profile-left', 'profile-right', 'basal', 'superior', 'rear',
+] as const satisfies readonly View['id'][];
+export type SeriesView = View['id'];
 
 export function viewsForOperation(operation: Operation): readonly SeriesView[] {
   return operations[operation].views.map(view => view.id);
@@ -17,11 +17,12 @@ export const seriesMarkers = {
   'profile-right': [133, 134],
   basal: [145, 146],
   superior: [157, 158],
+  rear: [163, 164],
 } as const satisfies Record<SeriesView, readonly [number, number]>;
 
 export function seriesViewLabel(operation: Operation, view: SeriesView) {
   return (operations[operation].views.find(option => option.id === view) ??
-    operations.rhinoplasty.views.find(option => option.id === view))!.label;
+    Object.values(operations).flatMap(({ views }): readonly View[] => views).find(option => option.id === view))!.label;
 }
 
 export function seriesViewFromYaw(yaw: number): EyeView | null {

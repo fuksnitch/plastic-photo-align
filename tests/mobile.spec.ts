@@ -311,8 +311,9 @@ test('each operation exposes its supported angles', async ({ page }) => {
   await expect(view.locator('option[value="quarter-right"]')).toHaveText('Правый полупрофиль');
   for (const value of ['breast', 'abdomen']) {
     await operation.selectOption(value);
-    await expect(view.locator('option')).toHaveCount(5);
+    await expect(view.locator('option')).toHaveCount(value === 'abdomen' ? 6 : 5);
     await expect(view.locator('option[value="profile-left"]')).toHaveText('Слева сбоку');
+    await expect(view.locator('option[value="rear"]')).toHaveCount(value === 'abdomen' ? 1 : 0);
   }
 });
 
@@ -751,4 +752,19 @@ test('a cropped close portrait and a distant portrait align on facial landmarks 
   expect(await page.evaluate(() => (window as unknown as { sharedFiles: unknown }).sharedFiles))
     .toEqual([{ name: 'do-posle.jpg', type: 'image/jpeg' }]);
   expect(await save.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(await save.evaluate(element => element.clientWidth));
+});
+
+
+test('abdomen recognizes the rear marker sheet on both sides of a gallery series', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Общий план' }).tap();
+  const before = await markerPhoto(page, false, false, false, 'rear');
+  const after = await markerPhoto(page, true, false, false, 'rear');
+  await page.locator('#series-input-0').setInputFiles(before);
+  await page.getByLabel('Операция для серии').selectOption('abdomen');
+  await expect(page.locator('#series-sheet-rear')).toHaveText('Метки · Сзади');
+  await page.locator('#series-input-1').setInputFiles(after);
+  await expect(page.locator('.series-pair h3')).toHaveText('Сзади');
+  await expect(page.getByText('Выравнивание по меткам A/B', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Скачать JPEG' })).toBeVisible();
 });

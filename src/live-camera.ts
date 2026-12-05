@@ -6,7 +6,7 @@ import { seriesViewLabel, viewsForOperation, type SeriesView } from './series.ts
 import { createLiveDraft } from './live-draft.ts';
 import { matchLiveSeries, selectLiveShots, type LiveComparison, type LiveSetup, type LiveShot, type Stage } from './live-series.ts';
 import { inspectSeriesPhoto } from './series-analysis.ts';
-import { MainCameraUnavailable, openMainRearCamera } from './camera-stream.ts';
+import { isFixedCamera, MainCameraUnavailable, openMainRearCamera } from './camera-stream.ts';
 
 const stages = [
   { label: 'До', slug: 'do' },
@@ -75,7 +75,7 @@ function makeJpeg(source: CanvasImageSource, width: number, height: number, name
 
 function cameraError(error: unknown) {
   if (error instanceof MainCameraUnavailable) {
-    return 'Не удалось включить основную камеру 1×. Попробуйте ещё раз или выберите фото из галереи.';
+    return 'Не удалось закрепить отдельную камеру 1×. Снимите на 1× в приложении «Камера» и выберите фото из галереи.';
   }
   const name = error instanceof DOMException ? error.name : '';
   if (name === 'NotAllowedError' || name === 'SecurityError') {
@@ -107,6 +107,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   let starting = false;
   let stream: MediaStream | null = null;
   let cameraRequest: AbortController | null = null;
+  let activeDeviceId: string | undefined;
   let busy = false;
   let scanning = false;
   let stage: Stage = 0;
@@ -320,6 +321,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   function stopCamera() {
     cameraRequest?.abort();
     cameraRequest = null;
+    activeDeviceId = undefined;
     starting = false;
     running = false;
     stream?.getTracks().forEach(track => track.stop());
@@ -348,7 +350,9 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
         return;
       }
       stream = next;
-      next.getVideoTracks()[0]?.addEventListener('ended', () => {
+      const track = next.getVideoTracks()[0];
+      activeDeviceId = track?.getSettings().deviceId;
+      track?.addEventListener('ended', () => {
         if (signal.aborted) return;
         stopCamera();
         message = 'Доступ к камере прервался. Включите её снова, чтобы продолжить.';
@@ -511,6 +515,13 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     });
   });
   el('capture').addEventListener('click', () => {
+    const track = stream?.getVideoTracks()[0];
+    if (track && !isFixedCamera(track, activeDeviceId)) {
+      stopCamera();
+      message = 'Браузер сменил объектив. Включите основную камеру снова или выберите фото из галереи.';
+      render();
+      return;
+    }
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
       feedback('Кадр ещё не готов. Попробуйте снова.');
       return;

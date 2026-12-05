@@ -1,6 +1,6 @@
 {
   "name": "plastic-photo-align",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "scripts": {
     "predev": "node scripts/prepare-assets.mjs",
     "dev": "vite",

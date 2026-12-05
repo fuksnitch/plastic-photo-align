@@ -345,16 +345,17 @@ async function useLensFixture(page: Page, mode: 'physical' | 'virtual' | 'ultra-
       virtual: 'Back Triple Camera',
       tele: 'Back Telephoto Camera',
     };
-    const state = { calls, stopped, zooms, active: '', releaseMain: () => {} };
+    const state = { calls, stopped, zooms, active: '', releaseMain: () => {}, switchToUltra: () => {} };
     Object.assign(window, { lensTest: state });
     const data = (key: keyof typeof labels) => ({ kind: 'videoinput', deviceId: key, label: labels[key], groupId: '' });
     const makeStream = (id: keyof typeof labels) => {
-      let zoom = id === 'main' ? 1 : 0.5;
+      let zoom = id === 'ultra' ? 0.5 : 1;
+      state.switchToUltra = () => { zoom = 0.5; };
       const stream = new MediaStream();
       const track = {
         label: labels[id],
         getSettings: () => ({ deviceId: id, zoom }),
-        getCapabilities: () => ({ zoom: { min: 0.5, max: 4 } }),
+        getCapabilities: () => ({ zoom: { min: id === 'main' ? 1 : 0.5, max: 4 } }),
         getConstraints: () => ({}),
         applyConstraints: async ({ zoom: value }: { zoom: ConstrainDouble }) => {
           zooms.push(value);
@@ -375,9 +376,9 @@ async function useLensFixture(page: Page, mode: 'physical' | 'virtual' | 'ultra-
         if (id === 'main') return new Promise<MediaStream>(resolve => {
           state.releaseMain = () => resolve(makeStream('main'));
         });
-        return makeStream(mode === 'virtual' ? 'virtual' : 'ultra');
+        return makeStream(mode === 'ultra-only' ? 'ultra' : 'virtual');
       },
-      enumerateDevices: async () => mode === 'physical' ? [data('ultra'), data('front'), data('tele'), data('main')]
+      enumerateDevices: async () => mode === 'physical' ? [data('virtual'), data('front'), data('ultra'), data('tele'), data('main')]
         : [data('front'), data(mode === 'virtual' ? 'virtual' : 'ultra')],
     } });
     Object.defineProperty(HTMLVideoElement.prototype, 'play', { value: async () => {} });
@@ -390,7 +391,7 @@ async function lensState(page: Page) {
   }).lensTest);
 }
 
-test('live camera replaces the default 0.5× stream with the named main rear lens before preview', async ({ page }) => {
+test('live camera replaces a compound camera already at 1× with the physical lens before preview', async ({ page }) => {
   await useLensFixture(page, 'physical');
   await page.goto('/');
   await page.getByRole('button', { name: 'Лайв-фото' }).tap();
@@ -398,20 +399,23 @@ test('live camera replaces the default 0.5× stream with the named main rear len
     { device: 'default', audio: false }, { device: 'main', audio: false },
   ]);
   await expect(page.locator('#live-frame')).toBeHidden();
-  expect((await lensState(page)).stopped).toEqual(['ultra']);
+  expect((await lensState(page)).stopped).toEqual(['virtual']);
   await page.evaluate(() => (window as unknown as { lensTest: { releaseMain: () => void } }).lensTest.releaseMain());
   await expect(page.locator('#live-capture')).toBeEnabled();
-  expect(await lensState(page)).toMatchObject({ active: 'main', zooms: [] });
+  await page.locator('#live-plan').selectOption('close');
+  await page.locator('#live-plan').selectOption('wide');
+  expect(await lensState(page)).toMatchObject({ active: 'main', zooms: [], calls: [{device: 'default'}, {device: 'main'}] });
   await page.getByRole('button', { name: 'На главную' }).tap();
-  expect((await lensState(page)).stopped).toEqual(['ultra', 'main']);
+  expect((await lensState(page)).stopped).toEqual(['virtual', 'main']);
 });
 
-test('a virtual rear camera with a normalized range is fixed to 1×', async ({ page }) => {
+test('a virtual rear camera is rejected even if it already reports zoom 1×', async ({ page }) => {
   await useLensFixture(page, 'virtual');
   await page.goto('/');
   await page.getByRole('button', { name: 'Лайв-фото' }).tap();
-  await expect(page.locator('#live-capture')).toBeEnabled();
-  expect(await lensState(page)).toMatchObject({ calls: [{ device: 'default', audio: false }], active: 'virtual', zooms: [{ exact: 1 }] });
+  await expect(page.locator('#live-status')).toContainText('Не удалось закрепить отдельную камеру 1×');
+  await expect(page.locator('#live-frame')).toBeHidden();
+  expect(await lensState(page)).toMatchObject({ calls: [{ device: 'default', audio: false }], stopped: ['virtual'], zooms: [] });
 });
 
 test('leaving during a lens switch stops the replacement stream when it arrives', async ({ page }) => {
@@ -421,7 +425,7 @@ test('leaving during a lens switch stops the replacement stream when it arrives'
   await expect.poll(async () => (await lensState(page)).calls.length).toBe(2);
   await page.getByRole('button', { name: 'На главную' }).tap();
   await page.evaluate(() => (window as unknown as { lensTest: { releaseMain: () => void } }).lensTest.releaseMain());
-  await expect.poll(async () => (await lensState(page)).stopped).toEqual(['ultra', 'main']);
+  await expect.poll(async () => (await lensState(page)).stopped).toEqual(['virtual', 'main']);
   await expect(page.locator('#live-workspace')).toBeHidden();
 });
 
@@ -429,8 +433,49 @@ test('live capture stays off when the browser exposes only the physical ultra-wi
   await useLensFixture(page, 'ultra-only');
   await page.goto('/');
   await page.getByRole('button', { name: 'Лайв-фото' }).tap();
-  await expect(page.locator('#live-status')).toContainText('Не удалось включить основную камеру 1×');
+  await expect(page.locator('#live-status')).toContainText('Не удалось закрепить отдельную камеру 1×');
   await expect(page.locator('#live-capture')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Выбрать фото из галереи' })).toBeVisible();
   expect(await lensState(page)).toMatchObject({ stopped: ['ultra'], zooms: [] });
+});
+
+
+test('the shutter refuses a reported switch to 0.5× after the preview started', async ({ page }) => {
+  await useLensFixture(page, 'physical');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect.poll(async () => (await lensState(page)).calls.length).toBe(2);
+  await page.evaluate(() => (window as unknown as { lensTest: { releaseMain: () => void } }).lensTest.releaseMain());
+  await expect(page.locator('#live-capture')).toBeEnabled();
+  await page.evaluate(() => (window as unknown as { lensTest: { switchToUltra: () => void } }).lensTest.switchToUltra());
+  await page.locator('#live-capture').tap();
+  await expect(page.locator('#live-status')).toContainText('Браузер сменил объектив');
+  await expect(page.locator('#live-review')).toBeHidden();
+  expect((await lensState(page)).stopped).toEqual(['virtual', 'main']);
+});
+
+test('abdomen live capture keeps front and rear separate through a ZIP export', async ({ page }) => {
+  test.setTimeout(55_000);
+  await usePortraitCamera(page);
+  const fixture = (await readFile(new URL('./fixtures/synthetic-face.jpg', import.meta.url))).toString('base64');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.locator('#live-operation').selectOption('abdomen');
+  await usePortrait(page, fixture);
+  for (const stage of ['До', 'После']) {
+    for (const [index, view] of (stage === 'До' ? ['frontal', 'rear'] : ['rear', 'frontal']).entries()) {
+      await page.locator('#live-view').selectOption(view);
+      await page.locator('#live-capture').tap();
+      await expect(page.getByRole('button', { name: `${stage} · ${index + 1}`, exact: true })).toBeVisible();
+    }
+    if (stage === 'До') await page.locator('#live-stage-1').tap();
+  }
+  await page.locator('#live-compare').tap();
+  await expect(page.locator('.series-pair h3')).toHaveText(['Спереди', 'Сзади']);
+  const zip = page.getByRole('link', { name: 'Скачать ZIP' });
+  await expect(zip).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent('download'), zip.tap()]);
+  expect(Object.keys(unzipSync(await readFile((await download.path())!))).sort()).toEqual([
+    'do-posle-frontal.jpg', 'do-posle-rear.jpg',
+  ]);
 });
