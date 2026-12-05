@@ -46,8 +46,10 @@ const markup = `
   <div class="live-actions live-next" id="live-next" hidden>
     <button id="live-next-stage" class="quiet" hidden>Перейти к «После»</button>
     <button id="live-compare" class="primary" hidden>Собрать коллажи</button>
+    <button id="live-check" class="quiet" hidden>Проверить ракурсы</button>
   </div>
   <p id="live-match-status" class="profile-hint live-status" role="status" hidden></p>
+  <ul id="live-gaps" class="live-gaps profile-hint" hidden></ul>
   <details id="live-review" hidden><summary id="live-review-title">Кадры серии</summary>
     <div class="live-shots" id="live-shots"></div>
     <button id="live-clear" class="quiet">Удалить черновик</button>
@@ -94,6 +96,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   const shots: LiveShot[] = [];
   const stored = new Set<string>();
   const urls = new Map<string, string>();
+  const cards = new Map<string, ReturnType<typeof shotCard>>();
   let setup: LiveSetup | null = null;
   let open = false;
   let running = false;
@@ -105,6 +108,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   let stage: Stage = 0;
   let message = '';
   let storageError = '';
+  let pendingEdits = 0;
   let guideId: string | null = null;
   let shotNumber = 0;
   let reviewVersion = 0;
@@ -160,7 +164,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     }).catch(() => { /* The guides remain usable if the reference cannot be decoded. */ });
   }
 
-  function shotCard(shot: LiveShot, selected: boolean, duplicate: boolean) {
+  function shotCard(shot: LiveShot) {
     const row = document.createElement('article');
     row.className = 'live-shot';
     row.dataset.stage = String(shot.stage);
@@ -171,16 +175,16 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     image.loading = 'lazy';
     const detail = document.createElement('div');
     const title = document.createElement('strong');
-    title.textContent = duplicate && selected ? `«${label}» · для коллажа` : `«${label}»`;
     const picker = document.createElement('select');
     picker.setAttribute('aria-label', `Ракурс кадра «${label}»`);
-    picker.append(new Option(shot.scanned ? 'Укажите ракурс' : 'Определяем ракурс…', ''),
+    const unassigned = new Option('', '');
+    picker.append(unassigned,
       ...viewsForOperation(operation()).map(id => new Option(seriesViewLabel(operation(), id), id)));
-    picker.value = shot.angle ?? '';
     picker.addEventListener('change', () => {
       const angle = viewsForOperation(operation()).find(id => id === picker.value) ?? null;
-      void editShot(shot, { angle, scanned: true, preferredAt: 0 });
+      void editShot(shot, { angle, scanned: true, manualAngle: true, preferredAt: Date.now() });
     });
+    picker.addEventListener('blur', () => { picker.value = shot.angle ?? ''; });
     const download = document.createElement('a');
     download.href = urlFor(shot);
     download.download = shot.file.name;
@@ -198,34 +202,50 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       });
       actions.append(share);
     }
-    if (duplicate && !selected) {
-      const use = document.createElement('button');
-      use.textContent = 'Выбрать для коллажа';
-      use.addEventListener('click', () => void editShot(shot, { preferredAt: Date.now() }));
-      actions.append(use);
-    }
+    const use = document.createElement('button');
+    use.textContent = 'Выбрать для коллажа';
+    use.addEventListener('click', () => void editShot(shot, { preferredAt: Date.now() }));
+    actions.append(use);
     const remove = document.createElement('button');
     remove.textContent = 'Удалить кадр';
     remove.addEventListener('click', () => void removeShot(shot));
     actions.append(remove);
     detail.append(title, picker, actions);
     row.append(image, detail);
-    return row;
+    return { row, title, picker, unassigned, use };
   }
 
   function renderShots() {
     if (!open || !review.open || shownVersion === reviewVersion) return;
     shownVersion = reviewVersion;
     const area = el('shots');
-    area.replaceChildren();
+    const ids = new Set(shots.map(shot => shot.id));
+    for (const [id, { row }] of cards) {
+      if (ids.has(id)) continue;
+      row.remove();
+      cards.delete(id);
+    }
+    let cursor = area.firstElementChild;
     for (const next of [0, 1] as const) {
       const selected = selectLiveShots(shots, next, operation());
       const group = shots.filter(shot => shot.stage === next);
       const totals = new Map<SeriesView, number>();
       for (const { angle } of group) if (angle) totals.set(angle, (totals.get(angle) ?? 0) + 1);
       for (const shot of group) {
-        area.append(shotCard(shot, !!shot.angle && selected.get(shot.angle)?.id === shot.id,
-          !!shot.angle && (totals.get(shot.angle) ?? 0) > 1));
+        let card = cards.get(shot.id);
+        if (!card) {
+          card = shotCard(shot);
+          cards.set(shot.id, card);
+        }
+        const { row, title, picker, unassigned, use } = card;
+        const duplicate = !!shot.angle && (totals.get(shot.angle) ?? 0) > 1;
+        const chosen = !!shot.angle && selected.get(shot.angle)?.id === shot.id;
+        title.textContent = `«${stages[next].label}»${duplicate ? chosen ? ' · для коллажа' : ' · запасной' : ''}`;
+        unassigned.text = shot.scanned ? 'Укажите ракурс' : 'Определяем ракурс…';
+        if (document.activeElement !== picker) picker.value = shot.angle ?? '';
+        use.hidden = !duplicate || chosen;
+        if (row !== cursor) area.insertBefore(row, cursor);
+        cursor = row.nextElementSibling;
       }
     }
   }
@@ -258,13 +278,16 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     button('next-stage').hidden = stage !== 0 || !before;
     button('compare').hidden = !before || !after;
     button('compare').disabled = busy || !!pending || !result?.pairs.length;
-    button('compare').textContent = hasComparison() ? 'Пересобрать коллажи' : 'Собрать коллажи';
+    button('compare').textContent = result?.missing && result.pairs.length && before && after ? 'Собрать найденные пары' :
+      hasComparison() ? 'Пересобрать коллажи' : 'Собрать коллажи';
+    button('check').hidden = !!pending || !result?.missing || !before || !after;
     button('clear').disabled = busy;
     el('next').hidden = !some;
     review.hidden = !some;
     el('review-title').textContent = `Кадры серии · ${shots.length}`;
-    el('storage').textContent = storageError || (some ? 'Черновик сохранён в этом браузере и останется после закрытия вкладки.' :
-      'Кадры серии сохраняются в черновике в этом браузере. Его можно удалить после экспорта.');
+    el('storage').textContent = storageError || (pendingEdits ? 'Сохраняем изменения в черновике…' :
+      some ? 'Черновик сохранён в этом браузере и останется после закрытия вкладки.' :
+        'Кадры серии сохраняются в черновике в этом браузере. Его можно удалить после экспорта.');
     const matchStatus = el('match-status');
     matchStatus.hidden = !some;
     const unknown = shots.filter(shot => shot.scanned && !shot.angle).length;
@@ -272,6 +295,19 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       [`Пар готово: ${result?.pairs.length ?? 0}.`, result?.missing ? `Кадров без пары: ${result.missing}.` : '',
         result?.alternates ? `Запасных кадров: ${result.alternates}.` : '', unknown ? 'Укажите неизвестные ракурсы в «Кадрах серии».' : ''].filter(Boolean).join(' ') :
       unknown ? 'Укажите неизвестные ракурсы в «Кадрах серии».' : before ? 'Можно закрыть вкладку и вернуться к съёмке «После» позже.' : 'Добавьте кадры «До».';
+    const gaps = el('gaps');
+    gaps.hidden = !!pending || !result?.missing || !before || !after;
+    if (!gaps.hidden && result) {
+      const descriptions = result.gaps.map(({ view, stage }) => `${seriesViewLabel(operation(), view)} — добавьте «${stages[stage].label}».`);
+      for (const next of [0, 1] as const) {
+        if (result.unknown[next]) descriptions.push(`Без ракурса в группе «${stages[next].label}»: ${result.unknown[next]}.`);
+      }
+      gaps.replaceChildren(...descriptions.map(description => {
+        const item = document.createElement('li');
+        item.textContent = description;
+        return item;
+      }));
+    }
     onDraft(shots.length);
     renderShots();
     paintGuide();
@@ -370,7 +406,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       const chosen = view();
       const currentSetup = setup ?? { id: crypto.randomUUID(), operation: operation(), plan: plan() };
       const file = await source(`${stages[next].slug}-${++shotNumber}.jpg`);
-      const shot: LiveShot = { id: crypto.randomUUID(), stage: next, file, angle: chosen, scanned: !!chosen,
+      const shot: LiveShot = { id: crypto.randomUUID(), stage: next, file, angle: chosen, scanned: !!chosen, manualAngle: !!chosen,
         takenAt: Date.now(), preferredAt: 0 };
       try {
         await draft.append(currentSetup, shot);
@@ -391,15 +427,19 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     }
   }
 
-  async function editShot(shot: LiveShot, changes: Partial<Pick<LiveShot, 'angle' | 'scanned' | 'preferredAt'>>) {
-    if (!setup || busy) return;
+  async function editShot(shot: LiveShot, changes: Partial<Pick<LiveShot, 'angle' | 'scanned' | 'manualAngle' | 'preferredAt'>>) {
+    if (!setup || !shots.includes(shot)) return;
     // Apply the manual choice before awaiting storage so a pending detector cannot overwrite it.
     Object.assign(shot, changes);
     reviewVersion++;
+    const persisted = stored.has(shot.id);
+    if (persisted) pendingEdits++;
     render();
-    if (!stored.has(shot.id)) return;
-    try { await draft.update(setup, shot); }
-    catch { storageError = 'Не удалось сохранить изменения в черновике.'; render(); }
+    if (persisted) {
+      try { await draft.update(setup, shot); }
+      catch { storageError = 'Не удалось сохранить изменения в черновике.'; }
+      finally { pendingEdits--; render(); }
+    }
   }
 
   async function removeShot(shot: LiveShot) {
@@ -425,6 +465,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     shotNumber = 0;
     storageError = '';
     review.open = false;
+    cards.clear();
     el('shots').replaceChildren();
     feedback('');
   }
@@ -475,6 +516,11 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   el('compare').addEventListener('click', () => {
     const result = compare();
     if (result?.pairs.length) onCompare(result);
+  });
+  el('check').addEventListener('click', () => {
+    review.open = true;
+    renderShots();
+    el('review-title').focus();
   });
 
   function suspend() {

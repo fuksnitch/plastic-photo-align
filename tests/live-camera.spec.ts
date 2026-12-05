@@ -219,7 +219,7 @@ test('live series survives closing the tab, classifies shuffled angles and expor
   await resumed.locator('#live-view').selectOption('superior');
   await resumed.locator('#live-capture').tap();
   await expect(resumed.locator('#live-match-status')).toHaveText('Пар готово: 3. Кадров без пары: 1. Запасных кадров: 5.', { timeout: 25_000 });
-  await resumed.getByRole('button', { name: 'Собрать коллажи' }).tap();
+  await resumed.getByRole('button', { name: 'Собрать найденные пары' }).tap();
   await expect(resumed.locator('#series-live-summary')).toContainText('Кадров без пары: 1');
   await expect(resumed.locator('#series-pairs article')).toHaveCount(3, { timeout: 25_000 });
   const zip = resumed.getByRole('link', { name: 'Скачать три JPEG одним ZIP' });
@@ -269,4 +269,61 @@ test('a blocked draft store still permits manual angle assignment and JPEG expor
   await page.locator('#live-compare').tap();
   await expect(page.locator('#series-pairs article h3')).toHaveText('Слева под 45°');
   await expect(page.locator('#series-downloads [download="do-posle.jpg"]')).toBeVisible();
+});
+
+test('live review recovers the four missing views and exports all seven manually labeled pairs', async ({ page }) => {
+  test.setTimeout(95_000);
+  await usePortraitCamera(page);
+  const fixture = (await readFile(new URL('./fixtures/synthetic-face.jpg', import.meta.url))).toString('base64');
+  const angles = ['profile-right', 'basal', 'frontal', 'quarter-left', 'superior', 'profile-left', 'quarter-right'];
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect(page.locator('#live-capture')).toBeEnabled();
+  await usePortrait(page, fixture);
+  for (const [i, angle] of angles.entries()) {
+    await page.locator('#live-view').selectOption(angle);
+    await page.locator('#live-capture').tap();
+    await expect(page.locator('#live-stage-0')).toHaveText(`До · ${i + 1}`);
+  }
+  await page.reload();
+  await expect(page.locator('#hint-live')).toContainText('кадров: 7');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await expect(page.locator('#live-stage-1')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#live-capture')).toBeEnabled();
+  await usePortrait(page, fixture);
+  const order = [...angles].reverse();
+  const automatic = ['profile-right', 'basal', 'superior', 'profile-left'];
+  for (const [i, angle] of order.entries()) {
+    await page.locator('#live-view').selectOption(automatic.includes(angle) ? '' : angle);
+    await page.locator('#live-capture').tap();
+    await expect(page.locator('#live-stage-1')).toHaveText(`После · ${i + 1}`);
+  }
+  await expect(page.locator('#live-match-status')).toContainText('Пар готово: 3', { timeout: 25_000 });
+  await expect(page.locator('#live-gaps')).toContainText('Базальный вид снизу — добавьте «После»');
+  await expect(page.locator('#live-gaps')).toContainText('Сверху со стороны головы — добавьте «После»');
+  await page.getByRole('button', { name: 'Проверить ракурсы' }).tap();
+  await expect(page.locator('#live-review')).toHaveAttribute('open');
+  await page.getByRole('button', { name: 'Собрать найденные пары' }).tap();
+  await expect(page.locator('.series-pair')).toHaveCount(3, { timeout: 25_000 });
+  await page.getByRole('button', { name: 'Исправить результат' }).tap();
+  await expect(page.locator('#series-classification')).toBeHidden();
+  await page.getByRole('button', { name: 'К кадрам серии' }).tap();
+  const after = page.getByLabel('Ракурс кадра «После»');
+  await expect(after).toHaveCount(7);
+  await after.last().evaluate(node => { node.dataset.identity = 'same-control'; });
+  for (const [i, angle] of order.entries()) {
+    if (automatic.includes(angle)) await after.nth(i).selectOption(angle);
+  }
+  await expect(after.last()).toHaveAttribute('data-identity', 'same-control');
+  await expect(page.locator('#live-match-status')).toContainText('Пар готово: 7');
+  await expect(page.locator('#live-gaps')).toBeHidden();
+  await expect(page.locator('#live-storage')).toContainText('Черновик сохранён');
+  await page.locator('#live-compare').tap();
+  await expect(page.locator('.series-pair')).toHaveCount(7, { timeout: 35_000 });
+  const zip = page.locator('a[download="do-posle-seriya.zip"]');
+  await expect(zip).toBeVisible({ timeout: 35_000 });
+  const [download] = await Promise.all([page.waitForEvent('download'), zip.tap()]);
+  expect(Object.keys(unzipSync(await readFile((await download.path())!))).sort()).toEqual(
+    angles.map(angle => `do-posle-${angle}.jpg`).sort(),
+  );
 });

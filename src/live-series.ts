@@ -9,12 +9,27 @@ export type LiveShot = {
   stage: Stage;
   file: File;
   angle: SeriesView | null;
+  manualAngle?: boolean;
   scanned: boolean;
   takenAt: number;
   preferredAt: number;
 };
 export type LivePair = { view: SeriesView; before: LiveShot; after: LiveShot };
-export type LiveComparison = { setup: LiveSetup; pairs: LivePair[]; missing: number; alternates: number };
+export type LiveComparison = {
+  setup: LiveSetup;
+  pairs: LivePair[];
+  missing: number;
+  alternates: number;
+  gaps: { view: SeriesView; stage: Stage }[];
+  unknown: [number, number];
+};
+
+function preferShot(shot: LiveShot, previous: LiveShot) {
+  // A deliberate choice in the review takes precedence over classification and recency.
+  if (shot.preferredAt !== previous.preferredAt) return shot.preferredAt > previous.preferredAt;
+  if (!!shot.manualAngle !== !!previous.manualAngle) return !!shot.manualAngle;
+  return shot.takenAt >= previous.takenAt;
+}
 
 export function selectLiveShots(shots: readonly LiveShot[], stage: Stage, operation: Operation) {
   const selected = new Map<SeriesView, LiveShot>();
@@ -22,8 +37,7 @@ export function selectLiveShots(shots: readonly LiveShot[], stage: Stage, operat
   for (const shot of shots) {
     if (shot.stage !== stage || !shot.angle || !allowed.includes(shot.angle)) continue;
     const previous = selected.get(shot.angle);
-    if (!previous || shot.preferredAt > previous.preferredAt ||
-      (shot.preferredAt === previous.preferredAt && shot.takenAt >= previous.takenAt)) selected.set(shot.angle, shot);
+    if (!previous || preferShot(shot, previous)) selected.set(shot.angle, shot);
   }
   return selected;
 }
@@ -31,12 +45,17 @@ export function selectLiveShots(shots: readonly LiveShot[], stage: Stage, operat
 export function matchLiveSeries(shots: readonly LiveShot[], setup: LiveSetup): LiveComparison {
   const before = selectLiveShots(shots, 0, setup.operation);
   const after = selectLiveShots(shots, 1, setup.operation);
-  const pairs = viewsForOperation(setup.operation).flatMap(view => {
+  const pairs: LivePair[] = [];
+  const gaps: LiveComparison['gaps'] = [];
+  for (const view of viewsForOperation(setup.operation)) {
     const first = before.get(view);
     const second = after.get(view);
-    return first && second ? [{ view, before: first, after: second }] : [];
-  });
+    if (first && second) pairs.push({ view, before: first, after: second });
+    else if (first || second) gaps.push({ view, stage: first ? 1 : 0 });
+  }
   const pairedViews = new Set(pairs.map(pair => pair.view));
   const alternates = shots.filter(shot => shot.angle && pairedViews.has(shot.angle)).length - pairs.length * 2;
-  return { setup, pairs, missing: shots.length - pairs.length * 2 - alternates, alternates };
+  const unknown: [number, number] = [0, 0];
+  for (const shot of shots) if (!shot.angle) unknown[shot.stage]++;
+  return { setup, pairs, missing: shots.length - pairs.length * 2 - alternates, alternates, gaps, unknown };
 }

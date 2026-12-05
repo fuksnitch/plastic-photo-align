@@ -54,12 +54,13 @@ const markup = `
   <p id="series-upload-hint" class="profile-hint">Выберите одинаковое количество снимков «До» и «После». Порядок файлов свободный.</p>
   <div id="series-live-notice" class="live-next" hidden>
     <p id="series-live-summary" class="profile-hint"></p>
+    <p id="series-live-error" class="field-error" role="status"></p>
     <button id="series-resume-live" class="quiet">К кадрам серии</button>
   </div>
   <label class="series-operation" for="series-operation" id="series-operation-control" hidden>Операция для серии
     <select id="series-operation" aria-label="Операция для серии">${Object.entries(operations).map(([id, op]) => `<option value="${id}">${op.label}</option>`).join('')}</select>
   </label>
-  <div class="two slots">
+  <div id="series-upload-slots" class="two slots">
     ${sideLabels.map((label, index) => `<div>
       <label class="slot" for="series-input-${index}">
         <span class="slot-empty" aria-hidden="true"><i>+</i></span>
@@ -154,6 +155,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   let exporting = false;
   let exportFailed = false;
   let editing = false;
+  let captured = false;
   let pendingExport: ReturnType<typeof setTimeout> | null = null;
   let urls: string[] = [];
 
@@ -191,7 +193,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   function syncEditing() {
     const unresolved = single() ? singleConflict() : shots.some(group => group.length > 1 && group.some(shot => !shot.angle));
     const classification = el<HTMLDetailsElement>('series-classification');
-    const showAngles = bothGroups() && (editing || unresolved);
+    const showAngles = !captured && bothGroups() && (editing || unresolved);
     classification.hidden = !showAngles;
     classification.open = showAngles;
     const toggle = button('series-edit');
@@ -369,8 +371,11 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     const ready = shots.some(group => group.length);
     const busy = loading.some(Boolean);
     operationField.disabled = busy;
-    el('series-operation-control').hidden = !ready;
-    el('series-marker-help').hidden = !ready;
+    el('series-title').textContent = captured ? 'Серия «До / После»' : 'Загрузите фото';
+    el('series-upload-slots').hidden = captured;
+    button('series-plan-switch').hidden = captured;
+    el('series-operation-control').hidden = !ready || captured;
+    el('series-marker-help').hidden = !ready || captured;
     for (const id of seriesViews) {
       const sheet = el(`series-sheet-${id}`);
       sheet.hidden = !views().includes(id);
@@ -380,7 +385,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     const unresolved = single() ? singleConflict() : shots.some(group => group.length > 1 && group.some(shot => !shot.angle));
     block.querySelectorAll('canvas').forEach(release);
     block.replaceChildren();
-    for (let group = 0; group < shots.length; group++) {
+    for (let group = 0; !captured && group < shots.length; group++) {
       const list = shots[group];
       el(`series-action-${group}`).textContent = loading[group] ? 'Открываем фото…' : list.length ? 'Заменить фото' : 'Выбрать фото';
       const pane = document.createElement('section');
@@ -419,7 +424,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
       block.append(pane);
     }
     const status = el('series-status');
-    status.textContent = busy ? 'Распознаём ракурсы…' :
+    status.textContent = busy ? (captured ? 'Подготавливаем кадры…' : 'Распознаём ракурсы…') :
       ready && !bothGroups() ? 'Добавьте фотографии во вторую группу.' :
         unresolved ? 'Укажите ракурс для кадров, которые не удалось разбить на пары.' :
           ready && !count() ? 'Выберите одинаковое количество снимков в обеих группах.' : '';
@@ -444,7 +449,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   }
 
   async function load(group: number, files: File[], selectedViews?: SeriesView[]) {
-    const error = el(`series-error-${group}`);
+    const error = el(captured ? 'series-live-error' : `series-error-${group}`);
     if (files.length > views().length) {
       error.textContent = `Для этой операции выберите до ${views().length} фото в каждой группе, по одному на ракурс.`;
       onChange();
@@ -599,6 +604,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     sideLabels.some((_, group) => el(`series-error-${group}`).textContent);
   function clear() {
     editing = false;
+    captured = false;
     closeSeriesDetector();
     el('series-live-notice').hidden = true;
     el('series-upload-hint').hidden = false;
@@ -632,6 +638,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     clear,
     loadCapturedSeries({ setup, pairs, missing, alternates }: LiveComparison) {
       clear();
+      captured = true;
       operation = setup.operation;
       operationField.value = operation;
       setPlan(setup.plan);
@@ -639,7 +646,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
       el('series-upload-hint').hidden = true;
       el('series-live-summary').textContent = [
         `Пар по ракурсам: ${pairs.length}.`,
-        missing ? `Кадров без пары: ${missing}.` : '',
+        missing ? `Кадров без пары: ${missing}. Проверьте их в кадрах серии.` : '',
         alternates ? `Запасных кадров: ${alternates}.` : '',
       ].filter(Boolean).join(' ');
       const angles = pairs.map(pair => pair.view);
