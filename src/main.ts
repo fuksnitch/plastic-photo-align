@@ -603,7 +603,14 @@ function syncClear() {
     !slots.some((_, i) => el(`import-message-${i}`).textContent);
 }
 
-const series = mountSeries(el('series-workspace'), syncClear);
+function showWelcome() {
+  el('welcome').hidden = false;
+  el('app-top').hidden = true;
+  el('app-workspace').hidden = true;
+  button('start-close').focus();
+}
+
+const series = mountSeries(el('series-workspace'), syncClear, showWelcome);
 function setWorkspace(showSeries: boolean) {
   showingSeries = showSeries;
   el('pair-workspace').hidden = showSeries;
@@ -621,7 +628,14 @@ function openWorkspace(showSeries: boolean) {
   if (showSeries) el('series-title').focus();
 }
 
-button('start-comparison').addEventListener('click', () => openWorkspace(true));
+button('start-close').addEventListener('click', () => {
+  series.setPlan('close');
+  openWorkspace(true);
+});
+button('start-wide').addEventListener('click', () => {
+  series.setPlan('wide');
+  openWorkspace(true);
+});
 if (new URLSearchParams(location.search).get('mode') === 'pair') openWorkspace(false);
 
 button('mode-pair').addEventListener('click', () => setWorkspace(false));

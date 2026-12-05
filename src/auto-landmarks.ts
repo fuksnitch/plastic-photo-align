@@ -2,6 +2,7 @@ import { FaceLandmarker, FilesetResolver, type NormalizedLandmark } from '@media
 import { distance, validAnchors, type Anchors, type Point, type Rect } from './alignment.ts';
 import { rhinoplastyFrontal as profile, type EyeView } from './profile.ts';
 import { acceptableYaw, type Detection } from './face-alignment.ts';
+import { faceFraming } from './framing.ts';
 
 export type { Detection } from './face-alignment.ts';
 const foreheadIndices = [54, 103, 109, 10, 338, 332, 284];
@@ -104,7 +105,10 @@ function readFace(landmarks: NormalizedLandmark[], photo: HTMLCanvasElement, vie
   const y = Math.min(...points.map(p => p.y));
   const width = Math.max(...points.map(p => p.x)) - x;
   const height = Math.max(...points.map(p => p.y)) - y;
-  return { eyes, forehead, yaw, face: { x, y: y - height * 0.12, width, height: height * 1.12 } };
+  return {
+    eyes, forehead, yaw, framing: faceFraming({ x, y, width, height }, size),
+    face: { x, y: y - height * 0.12, width, height: height * 1.12 },
+  };
 }
 
 export function closeDetector() {

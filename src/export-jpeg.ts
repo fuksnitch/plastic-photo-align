@@ -1,4 +1,4 @@
-import { covers, identity, type Rect, type Transform } from './alignment.ts';
+import { covers, identity, type Rect, type Size, type Transform } from './alignment.ts';
 import { release } from './import-photo.ts';
 import { comparisonCrop } from './profile.ts';
 import { paintFrame } from './render.ts';
@@ -18,13 +18,13 @@ function encode(canvas: HTMLCanvasElement, name: string) {
 
 async function renderJpegs(
   before: HTMLCanvasElement, after: HTMLCanvasElement, transform: Transform, crop: Rect,
-  name: string, individual: boolean, caption?: string,
+  name: string, individual: boolean, caption?: string, size: Size = comparisonCrop,
 ) {
   if (!covers(before, identity, crop) || !covers(after, transform, crop)) throw new Error('Измените обрезку перед экспортом.');
   const left = document.createElement('canvas');
   const right = document.createElement('canvas');
   const pair = document.createElement('canvas');
-  const { width, height } = comparisonCrop;
+  const { width, height } = size;
   const gutter = 12;
   const footer = caption ? 132 : 86;
   left.width = right.width = width;
@@ -66,7 +66,7 @@ export async function exportJpegs(before: HTMLCanvasElement, after: HTMLCanvasEl
 }
 
 export async function exportPairJpeg(
-  before: HTMLCanvasElement, after: HTMLCanvasElement, transform: Transform, crop: Rect, name: string, caption: string,
+  before: HTMLCanvasElement, after: HTMLCanvasElement, transform: Transform, crop: Rect, name: string, caption: string, size?: Size,
 ) {
-  return (await renderJpegs(before, after, transform, crop, name, false, caption)).pair;
+  return (await renderJpegs(before, after, transform, crop, name, false, caption, size)).pair;
 }

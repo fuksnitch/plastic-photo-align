@@ -5,6 +5,7 @@ import { importPhoto, release } from './import-photo.ts';
 import { comparisonCrop, eyeView, operations, rhinoplastyFrontal, type Operation } from './profile.ts';
 import { paintFrame } from './render.ts';
 import { seriesViewFromYaw, seriesViewLabel, seriesViews, uniqueSeriesViews, viewsForOperation, type SeriesView } from './series.ts';
+import { pairFraming, planLabels, type CapturePlan } from './framing.ts';
 import { matchFace } from './face-alignment.ts';
 import type { Detection } from './auto-landmarks.ts';
 import type { MarkerPair } from './auto-markers.ts';
@@ -26,6 +27,7 @@ type SeriesPair = {
   after: Shot;
   base: Transform;
   source: 'markers' | 'eyes' | 'forehead' | 'centered';
+  framing: ReturnType<typeof pairFraming>;
   adjustment: Adjustment;
   crop: Rect;
 };
@@ -42,7 +44,10 @@ const sliderSpecs = [
 
 const markup = `
 <section class="card" aria-labelledby="series-title">
-  <h2 id="series-title" tabindex="-1">Загрузите фото</h2>
+  <div class="section-head intake-head">
+    <h2 id="series-title" tabindex="-1">Загрузите фото</h2>
+    <button id="series-plan-switch" class="quiet" type="button" aria-label="Сменить план съёмки">${planLabels.wide}</button>
+  </div>
   <p class="profile-hint">Выберите одинаковое количество снимков «До» и «После». Порядок файлов свободный.</p>
   <label class="series-operation" for="series-operation" id="series-operation-control" hidden>Операция для серии
     <select id="series-operation" aria-label="Операция для серии">${Object.entries(operations).map(([id, op]) => `<option value="${id}">${op.label}</option>`).join('')}</select>
@@ -58,7 +63,7 @@ const markup = `
       <p class="field-error" id="series-error-${index}" role="status"></p>
     </div>`).join('')}
   </div>
-  <p class="privacy"><span aria-hidden="true">✓</span> Все шесть фото обрабатываются в браузере.</p>
+  <p class="privacy"><span aria-hidden="true">✓</span> Фото обрабатываются в браузере.</p>
   <details class="marker-help" id="series-marker-help" hidden><summary>Метки для ракурсов</summary>
     <p>Снимайте каждый ракурс с его листом. Центры A и B должны соответствовать тем же ориентирам вне области операции на фото до и после. Для груди и живота эти метки позволяют автоматически разобрать серию. Старые общие метки помогают выровнять уже выбранную пару.</p>
     <div class="series-sheets">${seriesViews.map(id =>
@@ -90,17 +95,22 @@ function hasCoverage(pair: SeriesPair) {
 }
 
 function fittedCrop(pair: SeriesPair) {
-  return initialCrop(pair.before.photo, pair.after.photo, currentTransform(pair), comparisonCrop.aspect,
-    pair.source === 'eyes' || pair.source === 'forehead' ? pair.before.face?.face ?? null : null, comparisonCrop.facePadding);
+  const fullFace = pair.framing.plan === 'wide' && !pair.framing.mismatch &&
+    (pair.before.face?.framing === 'whole' || pair.source === 'eyes' || pair.source === 'forehead');
+  return initialCrop(pair.before.photo, pair.after.photo, currentTransform(pair), pair.framing.crop.aspect,
+    fullFace ? pair.before.face?.face ?? null : null, comparisonCrop.facePadding);
 }
 
-function makePair(before: Shot, after: Shot, operation: Operation, view: SeriesView | null, markerTransform?: Transform): SeriesPair {
+function makePair(
+  before: Shot, after: Shot, operation: Operation, view: SeriesView | null, plan: CapturePlan, markerTransform?: Transform,
+): SeriesPair {
+  const framing = pairFraming(plan, before.photo, after.photo, before.face?.framing ?? 'unknown', after.face?.framing ?? 'unknown');
   const scaleBase = centeredFit(before.photo, after.photo);
   let transform = markerTransform;
   let source: SeriesPair['source'] = 'markers';
   const descriptor = operations[operation].views.find(option => option.id === view);
   const supported = descriptor && eyeView(operation, descriptor);
-  if (!transform && supported) {
+  if (!transform && supported && !framing.mismatch) {
     const fit = matchFace(before.face, after.face, before.photo, after.photo, supported);
     if (fit) {
       source = fit.kind;
@@ -113,14 +123,14 @@ function makePair(before: Shot, after: Shot, operation: Operation, view: SeriesV
   }
   const base = transform ?? scaleBase;
   const pair: SeriesPair = {
-    before, after, view, base, source: transform ? source : 'centered',
-    adjustment: { ...neutral }, crop: cropAt({ x: 0, y: 0 }, 1, comparisonCrop.aspect),
+    before, after, view, base, framing, source: transform ? source : 'centered',
+    adjustment: { ...neutral }, crop: cropAt({ x: 0, y: 0 }, 1, framing.crop.aspect),
   };
   pair.crop = fittedCrop(pair);
   return pair;
 }
 
-export function mountSeries(root: HTMLElement, onChange: () => void) {
+export function mountSeries(root: HTMLElement, onChange: () => void, changePlan: () => void) {
   root.innerHTML = markup;
   const el = <T extends HTMLElement = HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!;
   const field = (id: string) => el<HTMLInputElement>(id);
@@ -131,6 +141,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
   const loading = [false, false];
   const tickets = [0, 0];
   let operation: Operation = 'rhinoplasty';
+  let plan: CapturePlan = 'wide';
   let exportGeneration = 0;
   let exporting = false;
   let exportFailed = false;
@@ -213,7 +224,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     const midpoint = center(pair.crop);
     const values = [pair.adjustment.x / width * 100, pair.adjustment.y / height * 100,
       pair.adjustment.angle, pair.adjustment.scale * 100, midpoint.x / width * 100, midpoint.y / height * 100,
-      pair.crop.width / Math.min(width, height * comparisonCrop.aspect) * 100];
+      pair.crop.width / Math.min(width, height * pair.framing.crop.aspect) * 100];
     sliderSpecs.forEach(([key], i) => { field(`series-${id}-${key}`).value = String(values[i]); });
   }
 
@@ -230,8 +241,8 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
         const midpoint = center(pair.crop);
         if (key === 'crop-x') midpoint.x = next / 100 * width;
         if (key === 'crop-y') midpoint.y = next / 100 * height;
-        const cropWidth = key === 'crop-width' ? next / 100 * Math.min(width, height * comparisonCrop.aspect) : pair.crop.width;
-        pair.crop = cropAt(midpoint, cropWidth, comparisonCrop.aspect);
+        const cropWidth = key === 'crop-width' ? next / 100 * Math.min(width, height * pair.framing.crop.aspect) : pair.crop.width;
+        pair.crop = cropAt(midpoint, cropWidth, pair.framing.crop.aspect);
         break;
       }
     }
@@ -248,11 +259,20 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
       const label = pairLabel(pair);
       const status = pair.source === 'markers' ? 'Выравнивание по меткам A/B' :
         pair.source === 'eyes' ? 'Выравнивание по внешним уголкам глаз' :
-        pair.source === 'forehead' ? 'Выравнивание по запасным опорам на лбу' : 'Кадры отцентрированы. Точные опоры не найдены.';
+        pair.source === 'forehead' ? 'Выравнивание по запасным опорам на лбу' :
+          pair.framing.plan === 'close' ? 'Кадры отцентрированы. Проверьте масштаб съёмки.' : 'Кадры отцентрированы. Точные опоры не найдены.';
+      const { framing } = pair;
+      const notice = framing.mismatch ? 'В одном кадре лицо целиком, в другом оно обрезано. Сверьте кадрирование и перспективу.' :
+        framing.changed && framing.plan === 'wide' ? 'В обоих кадрах лицо целиком. Применён общий план.' :
+          framing.changed ? 'В обоих кадрах лицо обрезано. Применён крупный план.' : '';
+      const width = framing.crop.width / 4;
+      const height = framing.crop.height / 4;
       return `<article class="series-pair">
-        <h3>${label}</h3><p class="profile-hint">${status}</p>
+        <div class="section-head"><h3>${label}</h3><span class="ratio">${width > height ? '5:4' : '4:5'}</span></div>
+        <p class="profile-hint">${status}</p>
+        ${notice ? `<p class="notice">${notice}</p>` : ''}
         <div class="preview">${sideLabels.map((side, i) => `<figure>
-          <div class="frame"><canvas id="series-frame-${id}-${i}" width="240" height="300" role="img" aria-label="${label}, ${side}"></canvas></div>
+          <div class="frame"><canvas id="series-frame-${id}-${i}" width="${width}" height="${height}" role="img" aria-label="${label}, ${side}"></canvas></div>
           <figcaption>${side}</figcaption></figure>`).join('')}</div>
         <p id="series-coverage-${id}" class="field-error" hidden>Обрезка выходит за границы кадра. Подгоните пару или уменьшите кроп.</p>
         <details data-series-edit hidden><summary>Подогнать пару и кроп</summary>
@@ -310,7 +330,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
         pairs.set(id, current);
       } else {
         const marker = markers?.matchMarkers(before.marker, after.marker, before.photo, after.photo, rhinoplastyFrontal.minAnchorDistance);
-        pairs.set(id, makePair(before, after, operation, view, marker?.transform));
+        pairs.set(id, makePair(before, after, operation, view, plan, marker?.transform));
       }
     }
     forgetExports();
@@ -393,7 +413,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
       try { shot.marker = markers?.readMarkerPair(shot.photo) ?? null; } catch { /* Leave manual selection available. */ }
       let guess = shot.marker?.view ?? null;
       if (guess && !views().includes(guess)) guess = null;
-      if (!guess && (operation === 'rhinoplasty' || operation === 'smas')) {
+      if ((!guess || plan === 'close') && (operation === 'rhinoplasty' || operation === 'smas')) {
         try {
           if (!observer) {
             const { getDetector, closeDetector } = await import('./auto-landmarks.ts');
@@ -403,7 +423,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
             if (!isCurrent()) return;
           }
           shot.face = observer(shot.photo, 'any');
-          if (shot.face) guess = seriesViewFromYaw(shot.face.yaw);
+          if (!guess && shot.face) guess = seriesViewFromYaw(shot.face.yaw);
         } catch { /* Unsupported models do not prevent manual pairing. */ }
       }
       guesses.push(guess);
@@ -502,7 +522,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
         labels.push(label);
         files.push(await exportPairJpeg(
           pair.before.photo, pair.after.photo, currentTransform(pair), pair.crop,
-          id === 'single' ? 'do-posle.jpg' : `do-posle-${id}.jpg`, label,
+          id === 'single' ? 'do-posle.jpg' : `do-posle-${id}.jpg`, label, pair.framing.crop,
         ));
         if (generation !== exportGeneration) return;
       }
@@ -542,6 +562,8 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
     }
   }
 
+  button('series-plan-switch').addEventListener('click', changePlan);
+
   button('series-edit').addEventListener('click', () => {
     editing = !editing;
     syncEditing();
@@ -559,6 +581,13 @@ export function mountSeries(root: HTMLElement, onChange: () => void) {
   return {
     hasContent,
     hasResults: () => pairs.size > 0,
+    setPlan(next: CapturePlan) {
+      button('series-plan-switch').textContent = planLabels[next];
+      if (next === plan) return;
+      plan = next;
+      pairs.clear();
+      updatePairs();
+    },
     clear() {
       editing = false;
       closeModel?.();

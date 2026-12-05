@@ -316,7 +316,7 @@ test('each operation exposes its supported angles', async ({ page }) => {
 test('series sorts six shuffled rhinoplasty photos and exports three composites in one ZIP', async ({ page }) => {
   test.setTimeout(55_000);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Сформировать до/после' }).tap();
+  await page.getByRole('button', { name: 'Общий план' }).tap();
   const quarter = fixture('synthetic-quarter.jpg');
   const right = await changedPortrait(page, quarter, true, false);
   await page.locator('#series-input-0').setInputFiles([right, await changedPortrait(page, synthetic, false, false), await changedPortrait(page, quarter, false, false)]);
@@ -362,7 +362,7 @@ test('series identifies torso angles by angle-specific marker sets and exports w
   const modelRequests: string[] = [];
   page.on('request', request => { if (request.url().includes('/mediapipe/')) modelRequests.push(request.url()); });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Сформировать до/после' }).tap();
+  await page.getByRole('button', { name: 'Общий план' }).tap();
   const views = ['quarter-left', 'frontal', 'quarter-right'];
   const first = await Promise.all(views.map(view => markerPhoto(page, false, false, false, view)));
   const second = await Promise.all([...views].reverse().map(view => markerPhoto(page, true, false, false, view)));
@@ -379,7 +379,7 @@ test('series identifies torso angles by angle-specific marker sets and exports w
 
 test('unmarked torso series prepares exports after the missing angles are assigned', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Сформировать до/после' }).tap();
+  await page.getByRole('button', { name: 'Общий план' }).tap();
   await page.locator('#series-input-0').setInputFiles([synthetic, synthetic, synthetic]);
   await page.getByLabel('Операция для серии').selectOption('abdomen');
   await page.locator('#series-input-1').setInputFiles([synthetic, synthetic, synthetic]);
@@ -396,11 +396,12 @@ test('unmarked torso series prepares exports after the missing angles are assign
   await expect(page.locator('#series-downloads a')).toHaveCount(4);
 });
 
-test('welcome exposes only the start action and two photos immediately produce a single JPEG', async ({ page }) => {
+test('welcome exposes both plans and two photos immediately produce a single JPEG', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Сформировать до/после' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Общий план' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Крупный план' })).toBeVisible();
   await expect(page.locator('#app-workspace')).toBeHidden();
-  await page.getByRole('button', { name: 'Сформировать до/после' }).tap();
+  await page.getByRole('button', { name: 'Общий план' }).tap();
   await expect(page.getByText('Загрузите фото', { exact: true })).toBeVisible();
   await expect(page.locator('#series-operation-control')).toBeHidden();
   await expect(page.locator('#workspace-tabs')).toBeHidden();
@@ -457,7 +458,7 @@ test('one visible forehead fallback is shared across unoccluded and glasses phot
   await expect(page.locator('#downloads a')).toHaveCount(3);
 
   await page.goto('/');
-  await page.getByRole('button', { name: 'Сформировать до/после' }).tap();
+  await page.getByRole('button', { name: 'Общий план' }).tap();
   const quarter = fixture('synthetic-quarter.jpg');
   const right = await changedPortrait(page, quarter, true, false);
   await page.locator('#series-input-0').setInputFiles([
@@ -475,7 +476,7 @@ test('one visible forehead fallback is shared across unoccluded and glasses phot
 test('five tagged views export distinct basal and superior JPEGs', async ({ page }) => {
   test.setTimeout(65_000);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Сформировать до/после' }).tap();
+  await page.getByRole('button', { name: 'Общий план' }).tap();
   const views = ['basal', 'frontal', 'quarter-left', 'superior', 'quarter-right'];
   const first = await Promise.all(views.map(view => markerPhoto(page, false, false, false, view)));
   const second = await Promise.all([...views].reverse().map(view => markerPhoto(page, true, false, false, view)));
@@ -487,4 +488,77 @@ test('five tagged views export distinct basal and superior JPEGs', async ({ page
   await expect(page.locator('#series-downloads a')).toHaveCount(6);
   await expect(page.locator('[download="do-posle-basal.jpg"]')).toBeVisible();
   await expect(page.locator('[download="do-posle-superior.jpg"]')).toBeVisible();
+});
+
+async function landscapeDetail(page: Page) {
+  const bytes = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1000;
+    canvas.height = 600;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = '#d4a990';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = '#315f54';
+    context.fillRect(175, 0, 100, canvas.height);
+    context.fillStyle = '#77354c';
+    context.fillRect(710, 0, 100, canvas.height);
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  return { name: 'synthetic-landscape-detail.png', mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64') };
+}
+
+async function pairExportSize(page: Page) {
+  return page.getByRole('link', { name: 'Скачать JPEG', exact: true }).evaluate(async (link: HTMLAnchorElement) => {
+    const image = new Image();
+    image.src = link.href;
+    await image.decode();
+    return [image.width, image.height];
+  });
+}
+
+test('landscape close-ups preserve the wider crop and switching plans retains the selected photos', async ({ page }) => {
+  await page.route('**/face_landmarker.task', route => route.abort());
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Крупный план' }).tap();
+  const detail = await landscapeDetail(page);
+  await page.locator('#series-input-0').setInputFiles(detail);
+  await page.locator('#series-input-1').setInputFiles(detail);
+  const preview = page.locator('#series-frame-single-0');
+  await expect(preview).toHaveAttribute('width', '300');
+  await expect(preview).toHaveAttribute('height', '240');
+  await expect(page.getByText('Кадры отцентрированы. Проверьте масштаб съёмки.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Скачать JPEG', exact: true })).toBeVisible();
+  expect(await pairExportSize(page)).toEqual([2412, 1092]);
+  const matchingPixels = await page.getByRole('link', { name: 'Скачать JPEG', exact: true }).evaluate(async (link: HTMLAnchorElement) => {
+    const image = new Image();
+    image.src = link.href;
+    await image.decode();
+    const exported = document.createElement('canvas');
+    exported.width = 300;
+    exported.height = 240;
+    exported.getContext('2d')!.drawImage(image, 0, 0, 1200, 960, 0, 0, 300, 240);
+    const preview = document.querySelector<HTMLCanvasElement>('#series-frame-single-0')!;
+    const expected = preview.getContext('2d')!.getImageData(0, 0, 300, 240).data;
+    const actual = exported.getContext('2d')!.getImageData(0, 0, 300, 240).data;
+    return expected.reduce((sum, component, i) => sum + Math.abs(component - actual[i]), 0) / expected.length;
+  });
+  expect(matchingPixels).toBeLessThan(3);
+
+  await page.getByRole('button', { name: 'Сменить план съёмки' }).tap();
+  await page.getByRole('button', { name: 'Общий план' }).tap();
+  await expect(page.getByText('Заменить фото', { exact: true })).toHaveCount(2);
+  await expect(preview).toHaveAttribute('width', '240');
+  await expect(preview).toHaveAttribute('height', '300');
+  await expect(page.getByRole('link', { name: 'Скачать JPEG', exact: true })).toBeVisible();
+  expect(await pairExportSize(page)).toEqual([1932, 1332]);
+});
+
+test('two clearly visible whole faces override an accidental close-up selection', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Крупный план' }).tap();
+  await page.locator('#series-input-0').setInputFiles(synthetic);
+  await page.locator('#series-input-1').setInputFiles(synthetic);
+  await expect(page.getByText('В обоих кадрах лицо целиком. Применён общий план.')).toBeVisible({ timeout: 22_000 });
+  await expect(page.getByText('Выравнивание по внешним уголкам глаз', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Скачать JPEG', exact: true })).toBeVisible();
 });

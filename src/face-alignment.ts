@@ -1,10 +1,12 @@
 import { distance, map, solve, type Anchors, type Point, type Rect, type Size, type Transform } from './alignment.ts';
 import { rhinoplastyFrontal as profile, type EyeView } from './profile.ts';
+import type { FaceFraming } from './framing.ts';
 
 export type Detection = {
   eyes: { anchors: Anchors; yaw: number } | null;
   forehead: { points: Point[]; yaw: number } | null;
   face: Rect;
+  framing: FaceFraming;
   yaw: number;
 };
 

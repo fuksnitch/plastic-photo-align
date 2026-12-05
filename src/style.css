@@ -190,6 +190,15 @@ input[type=range] { display: block; width: 100%; height: 33px; margin: 0; accent
   padding: clamp(1.6rem, 8vw, 3rem) 1.2rem; text-align: center;
 }
 .welcome-card h1 { margin: 0; }
-.welcome-card .primary { min-height: 52px; padding-inline: 1.15rem; }
+.welcome-plans { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; width: 100%; }
+.welcome-plans button {
+  min-height: 88px; display: grid; align-content: center; gap: .28rem; text-align: left;
+  border-color: #9cb9ae; background: #f5faf7;
+}
+.welcome-plans button strong { color: var(--accent); }
+.welcome-plans button span { color: var(--quiet); font-size: .79rem; line-height: 1.35; }
+.welcome-plans button:hover { border-color: var(--accent); background: var(--soft); }
+.intake-head button { background: var(--soft); border-color: transparent; }
+.series-pair .frame canvas { aspect-ratio: auto; height: auto; }
 .welcome-mark i { width: 42px; height: 42px; border-radius: 12px; }
 .welcome-mark i::before { inset: 10px 9px; }

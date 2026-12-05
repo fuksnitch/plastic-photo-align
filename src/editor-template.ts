@@ -1,3 +1,4 @@
+import { planLabels } from './framing.ts';
 import { anchorModes, operations, rhinoplastyFrontal } from './profile.ts';
 
 const slots = ['До', 'После'];
@@ -11,7 +12,14 @@ export const template = `
   <section class="card welcome-card" aria-labelledby="welcome-title">
     <span class="brand welcome-mark" aria-hidden="true"><i></i></span>
     <h1 id="welcome-title">Фото до/после</h1>
-    <button id="start-comparison" class="primary">Сформировать до/после</button>
+    <div class="welcome-plans">
+      <button id="start-close" aria-label="${planLabels.close}" aria-describedby="hint-close">
+        <strong>${planLabels.close}</strong><span id="hint-close">Нос или зона операции крупно</span>
+      </button>
+      <button id="start-wide" aria-label="${planLabels.wide}" aria-describedby="hint-wide">
+        <strong>${planLabels.wide}</strong><span id="hint-wide">Лицо целиком или область с окружением</span>
+      </button>
+    </div>
   </section>
 </main>
 <header id="app-top" class="top" hidden><div class="bar"><a class="brand" href="./"><i aria-hidden="true"></i> Фото до/после</a>
