@@ -6,6 +6,7 @@ import { importPhoto, release } from './import-photo.ts';
 import { comparisonCrop, eyeView, operations, rhinoplastyFrontal, type Operation } from './profile.ts';
 import { paintFrame } from './render.ts';
 import { seriesViewFromYaw, seriesViewLabel, seriesViews, uniqueSeriesViews, viewsForOperation, type SeriesView } from './series.ts';
+import type { LivePair } from './live-camera.ts';
 import { pairFraming, planLabels, type CapturePlan } from './framing.ts';
 import { matchFace } from './face-alignment.ts';
 import type { Detection } from './auto-landmarks.ts';
@@ -454,7 +455,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     uniqueSeriesViews(guesses).forEach((view, i) => { group[i].angle = view; });
   }
 
-  async function load(group: number, files: File[]) {
+  async function load(group: number, files: File[], selectedView?: SeriesView) {
     const error = el(`series-error-${group}`);
     if (files.length > views().length) {
       error.textContent = `Для этой операции выберите до ${views().length} фото в каждой группе, по одному на ракурс.`;
@@ -479,6 +480,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
       }
       await classify(next, current);
       if (!current()) return;
+      if (selectedView && next.length === 1) next[0].angle = selectedView;
       shots[group].forEach(shot => release(shot.photo));
       shots[group] = next;
       used = true;
@@ -607,32 +609,44 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
 
   const hasContent = () => shots.some(group => group.length) || loading.some(Boolean) ||
     sideLabels.some((_, group) => el(`series-error-${group}`).textContent);
+  function clear() {
+    editing = false;
+    closeModel?.();
+    for (const group of [0, 1]) {
+      tickets[group]++;
+      loading[group] = false;
+      shots[group].forEach(shot => release(shot.photo));
+      shots[group] = [];
+      field(`series-input-${group}`).value = '';
+      el(`series-error-${group}`).textContent = '';
+    }
+    pairs.clear();
+    forgetExports();
+    render();
+    renderPairs();
+  }
+
+  function setPlan(next: CapturePlan) {
+    button('series-plan-switch').textContent = planLabels[next];
+    if (next === plan) return;
+    plan = next;
+    pairs.clear();
+    updatePairs();
+  }
+
   return {
     hasContent,
     hasResults: () => pairs.size > 0,
     closeBrandEditor: brandEditor.close,
-    setPlan(next: CapturePlan) {
-      button('series-plan-switch').textContent = planLabels[next];
-      if (next === plan) return;
-      plan = next;
-      pairs.clear();
-      updatePairs();
-    },
-    clear() {
-      editing = false;
-      closeModel?.();
-      for (const group of [0, 1]) {
-        tickets[group]++;
-        loading[group] = false;
-        shots[group].forEach(shot => release(shot.photo));
-        shots[group] = [];
-        field(`series-input-${group}`).value = '';
-        el(`series-error-${group}`).textContent = '';
-      }
-      pairs.clear();
-      forgetExports();
-      render();
-      renderPairs();
+    setPlan,
+    clear,
+    loadCapturedPair(pair: LivePair) {
+      clear();
+      operation = pair.operation;
+      operationField.value = operation;
+      setPlan(pair.plan);
+      void load(0, [pair.before], pair.view);
+      void load(1, [pair.after], pair.view);
     },
   };
 }

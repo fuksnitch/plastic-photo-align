@@ -13,6 +13,7 @@ import {
   type AnchorMode, type Operation, type View,
 } from './profile.ts';
 import { mountSeries } from './series-editor.ts';
+import { mountLiveCamera } from './live-camera.ts';
 import { matchFace } from './face-alignment.ts';
 import type { Detection } from './auto-landmarks.ts';
 
@@ -610,11 +611,12 @@ function syncClear() {
     !slots.some((_, i) => el(`import-message-${i}`).textContent);
 }
 
-function showWelcome() {
+function showWelcome(focus = 'start-close') {
+  live.close();
   el('welcome').hidden = false;
   el('app-top').hidden = true;
   el('app-workspace').hidden = true;
-  button('start-close').focus();
+  button(focus).focus();
 }
 
 const brandEditor = mountBrandEditor(detail('pair-branding'), branding, () => {
@@ -636,7 +638,14 @@ branding.subscribe(() => {
   invalidateExports();
   button('export').disabled = !crop || !!uncovered(pair, currentTransform(pair), crop).length;
 });
-const series = mountSeries(el('series-workspace'), syncClear, showWelcome, branding);
+const series = mountSeries(el('series-workspace'), syncClear, () => showWelcome(), branding);
+const live = mountLiveCamera(el('live-workspace'), () => showWelcome('start-live'), plan => {
+  series.setPlan(plan);
+  openWorkspace(true);
+}, pair => {
+  openWorkspace(true);
+  series.loadCapturedPair(pair);
+}, series.hasContent);
 function setWorkspace(showSeries: boolean) {
   showingSeries = showSeries;
   if (showSeries) brandEditor.close();
@@ -649,6 +658,7 @@ function setWorkspace(showSeries: boolean) {
 }
 
 function openWorkspace(showSeries: boolean) {
+  live.close();
   el('welcome').hidden = true;
   el('app-top').hidden = false;
   el('app-workspace').hidden = false;
@@ -664,6 +674,10 @@ button('start-wide').addEventListener('click', () => {
   series.setPlan('wide');
   openWorkspace(true);
 });
+button('start-live').addEventListener('click', () => {
+  el('welcome').hidden = true;
+  live.open();
+});
 if (new URLSearchParams(location.search).get('mode') === 'pair') openWorkspace(false);
 
 button('mode-pair').addEventListener('click', () => setWorkspace(false));
@@ -673,6 +687,7 @@ button('clear').addEventListener('click', () => {
   revision++;
   releaseDetector?.();
   series.clear();
+  live.clear();
   slots.forEach((slot, i) => {
     slot.ticket++;
     release(slot.photo);

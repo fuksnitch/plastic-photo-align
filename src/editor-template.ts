@@ -19,9 +19,13 @@ export const template = `
       <button id="start-wide" aria-label="${planLabels.wide}" aria-describedby="hint-wide">
         <strong>${planLabels.wide}</strong><span id="hint-wide">Лицо целиком или область с окружением</span>
       </button>
+      <button id="start-live" aria-label="Лайв-фото" aria-describedby="hint-live">
+        <strong>Лайв-фото</strong><span id="hint-live">Снять «До» и «После» с направляющими</span>
+      </button>
     </div>
   </section>
 </main>
+<main id="live-workspace" hidden></main>
 <header id="app-top" class="top" hidden><div class="bar"><a class="brand" href="./"><i aria-hidden="true"></i> Фото до/после</a>
   <button id="clear" class="quiet" disabled>Очистить</button></div></header>
 <main id="app-workspace" hidden>
