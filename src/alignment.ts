@@ -2,6 +2,7 @@ export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
 export type Rect = Point & Size;
 export type Anchors = [Point | null, Point | null];
+export type AnchorOrder = 'left-to-right' | 'labeled';
 export type Transform = { a: number; b: number; tx: number; ty: number };
 export type Adjustment = { x: number; y: number; angle: number; scale: number };
 
@@ -22,24 +23,29 @@ export function invert(t: Transform): Transform {
   return { a, b, tx: -a * t.tx + b * t.ty, ty: -b * t.tx - a * t.ty };
 }
 
-export function validAnchors(anchors: Anchors, size: Size, minimum: number) {
+export function validAnchors(anchors: Anchors, size: Size, minimum: number, order: AnchorOrder = 'left-to-right') {
   const [left, right] = anchors;
-  if (!left || !right || left.x >= right.x) return false;
+  if (!left || !right || (order === 'left-to-right' && left.x >= right.x)) return false;
   if ([left, right].some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y) ||
     p.x < 0 || p.y < 0 || p.x > size.width || p.y > size.height)) return false;
   return distance(left, right) >= Math.min(size.width, size.height) * minimum;
 }
 
-export function solve(before: Anchors, after: Anchors, beforeSize: Size, afterSize: Size, minimum: number): Transform | null {
-  if (!validAnchors(before, beforeSize, minimum) || !validAnchors(after, afterSize, minimum)) return null;
+export function solve(
+  before: Anchors, after: Anchors, beforeSize: Size, afterSize: Size, minimum: number, order: AnchorOrder = 'left-to-right',
+): Transform | null {
+  if (!validAnchors(before, beforeSize, minimum, order) || !validAnchors(after, afterSize, minimum, order)) return null;
   const [p, q] = before as [Point, Point];
   const [r, s] = after as [Point, Point];
   const ux = s.x - r.x;
   const uy = s.y - r.y;
   const vx = q.x - p.x;
   const vy = q.y - p.y;
+  const dot = vx * ux + vy * uy;
+  // A large reversal usually means that labeled points were swapped or the photos differ in orientation.
+  if (order === 'labeled' && dot <= 0) return null;
   const lengthSquared = ux ** 2 + uy ** 2;
-  const a = (vx * ux + vy * uy) / lengthSquared;
+  const a = dot / lengthSquared;
   const b = (vy * ux - vx * uy) / lengthSquared;
   return { a, b, tx: p.x - a * r.x + b * r.y, ty: p.y - b * r.x - a * r.y };
 }

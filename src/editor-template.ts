@@ -1,4 +1,4 @@
-import { rhinoplastyFrontal as profile } from './profile.ts';
+import { anchorModes, operations, rhinoplastyFrontal } from './profile.ts';
 
 const slots = ['До', 'После'];
 function slider(id: string, label: string, min: number, max: number, step: number, value: number) {
@@ -10,10 +10,20 @@ export const template = `
 <header class="top"><div class="bar"><a class="brand" href="./"><i aria-hidden="true"></i> Фото до/после</a>
   <button id="clear" class="quiet" disabled>Очистить</button></div></header>
 <main>
-  <section class="intro"><p class="profile">${profile.label}</p><h1>Фото до/после</h1>
+  <section class="intro"><h1>Фото до/после</h1>
   <p>Сопоставьте два снимка и сохраните их в одной обрезке.</p></section>
   <section class="card" aria-labelledby="import-title">
-    <h2 id="import-title">Выберите фотографии</h2>
+    <h2 id="import-title">Пара фотографий</h2>
+    <div class="profile-settings">
+      <label for="operation">Операция
+        <select id="operation">${Object.entries(operations).map(([id, entry]) => `<option value="${id}">${entry.label}</option>`).join('')}</select>
+      </label>
+      <label for="view">Ракурс<select id="view"></select></label>
+      <label for="anchor-mode">Опоры
+        <select id="anchor-mode">${Object.entries(anchorModes).map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}</select>
+      </label>
+    </div>
+    <p id="profile-hint" class="profile-hint"></p>
     <div class="two slots">
     ${slots.map((label, i) => `<div>
       <label class="slot" for="photo-${i}">
@@ -24,6 +34,10 @@ export const template = `
       </label><p id="import-message-${i}" class="field-error" role="status"></p></div>`).join('')}
     </div>
     <p class="privacy"><span aria-hidden="true">✓</span> Фото обрабатываются в этой вкладке и никуда не отправляются.</p>
+    <details class="marker-help"><summary>Метки для выравнивания</summary>
+      <p>Если используете метки, обе должны полностью помещаться в кадре вместе с белыми полями. Для «До» и «После» метки A и B должны соответствовать одним и тем же ориентирам вне области операции. Метки внутри обрезки будут видны в JPEG.</p>
+      <a class="marker-download" href="${import.meta.env.BASE_URL}markers/markers-a-b.png" download="metki-a-b.png">Скачать метки A и B (PNG)</a>
+    </details>
   </section>
   <section id="editor" class="card" aria-labelledby="review-title" hidden>
     <div class="section-head"><h2 id="review-title">Проверьте пару</h2><span class="ratio">4:5 на кадр</span></div>
@@ -38,17 +52,17 @@ export const template = `
     </div>
     <div id="opacity-control" hidden>${slider('opacity', 'Прозрачность «После»', 0, 100, 1, 50)}</div>
     <p id="crop-warning" class="field-error" role="status" hidden></p>
-    <p class="notice">Разный поворот головы, высоту камеры или перспективу выравнивание не исправляет. Если ракурсы отличаются, выберите другую пару.</p>
+    <p class="notice" id="view-notice"></p>
     <div class="tools">
       <details id="points"><summary>Поправить точки</summary>
-        <p>Выберите внешний уголок глаза и коснитесь его на фото. Точку можно перетащить или подвинуть стрелками на клавиатуре.</p>
+        <p id="points-hint"></p>
         <div class="two point-grid">
         ${slots.map((label, i) => `<div class="point-pane"><h3>${label}</h3>
           <div id="point-image-${i}" class="point-image" tabindex="0" role="group" aria-label="Разметка «${label}»">
             <canvas id="points-${i}" aria-hidden="true"></canvas>
             <span class="point pin-left" id="pin-${i}-0" hidden>Л</span><span class="point pin-right" id="pin-${i}-1" hidden>П</span>
           </div>
-          ${profile.anchors.map((anchor, j) => `<div class="point-row">
+          ${rhinoplastyFrontal.anchors.map((anchor, j) => `<div class="point-row">
             <button id="select-${i}-${j}" aria-pressed="${j === 0}">${anchor.label}</button>
             <button id="reset-${i}-${j}" class="reset-point" title="Сбросить точку" aria-label="Сбросить: ${anchor.label}, «${label}»">×</button>
           </div>`).join('')}

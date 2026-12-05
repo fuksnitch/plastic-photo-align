@@ -1,6 +1,6 @@
 import { covers, identity, type Rect, type Transform } from './alignment.ts';
 import { release } from './import-photo.ts';
-import { rhinoplastyFrontal as profile } from './profile.ts';
+import { comparisonCrop } from './profile.ts';
 import { paintFrame } from './render.ts';
 
 const quality = 0.94;
@@ -21,7 +21,7 @@ export async function exportJpegs(before: HTMLCanvasElement, after: HTMLCanvasEl
   const left = document.createElement('canvas');
   const right = document.createElement('canvas');
   const pair = document.createElement('canvas');
-  const { width, height } = profile.crop;
+  const { width, height } = comparisonCrop;
   const gutter = 12;
   const footer = 86;
   left.width = right.width = width;

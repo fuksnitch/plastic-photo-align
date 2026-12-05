@@ -44,3 +44,15 @@ test('fits a 4:5 crop inside both pictures, checking rotated corners', () => {
   assert.ok(crop.x + crop.width > face.x + face.width && crop.y + crop.height > face.y + face.height);
   assert.equal(covers(size, after, { x: 0, y: 0, width: 640, height: 800 }), false);
 });
+
+test('labeled anchors support vertical placement and reject swapped correspondence', () => {
+  const anchors: Anchors = [{ x: 360, y: 120 }, { x: 360, y: 510 }];
+  const transform = { a: 1.07, b: -0.15, tx: 30, ty: 15 };
+  const moved: Anchors = [map(transform, anchors[0]!), map(transform, anchors[1]!)];
+  const result = solve(moved, anchors, size, size, minimum, 'labeled');
+  assert.ok(result);
+  for (const key of ['a', 'b', 'tx', 'ty'] as const) {
+    assert.ok(Math.abs(result[key] - transform[key]) < 1e-9, key);
+  }
+  assert.equal(solve(moved, [anchors[1], anchors[0]], size, size, minimum, 'labeled'), null);
+});

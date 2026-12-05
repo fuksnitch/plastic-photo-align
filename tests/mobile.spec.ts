@@ -12,9 +12,9 @@ async function slider(page: Page, id: string, value: number) {
   }, value);
 }
 
-async function changedPortrait(page: Page) {
-  const base = (await readFile(synthetic)).toString('base64');
-  const body = await page.evaluate(async base => {
+async function changedPortrait(page: Page, file = synthetic, flip = false, change = true) {
+  const base = (await readFile(file)).toString('base64');
+  const body = await page.evaluate(async ({ base, flip, change }) => {
     const image = new Image();
     image.src = `data:image/jpeg;base64,${base}`;
     await image.decode();
@@ -23,12 +23,15 @@ async function changedPortrait(page: Page) {
     const ctx = canvas.getContext('2d')!;
     ctx.fillStyle = '#9aa8b3';
     ctx.fillRect(0, 0, 768, 768);
-    ctx.translate(438, 390);
-    ctx.rotate(-0.14);
-    ctx.scale(0.85, 0.85);
+    ctx.translate(change ? 438 : 384, change ? 390 : 384);
+    if (change) {
+      ctx.rotate(-0.14);
+      ctx.scale(0.85, 0.85);
+    }
+    if (flip) ctx.scale(-1, 1);
     ctx.drawImage(image, -384, -384);
     return canvas.toDataURL('image/png').split(',')[1];
-  }, base);
+  }, { base, flip, change });
   return { name: 'synthetic-rotated.png', mimeType: 'image/png', buffer: Buffer.from(body, 'base64') };
 }
 
@@ -194,4 +197,116 @@ test('a synthetic portrait with covered eyes does not produce automatic alignmen
   await page.locator('#photo-1').setInputFiles({ name: 'covered.png', mimeType: 'image/png', buffer: Buffer.from(covered, 'base64') });
   await expect(page.locator('#auto-status')).toContainText('Не удалось подобрать надёжные опоры', { timeout: 22_000 });
   await expect(page.getByText('Ручная подгонка «После»', { exact: true })).toBeVisible();
+});
+
+async function markerPhoto(page: Page, change: boolean, duplicate = false, missing = false) {
+  const sheet = await page.locator('.marker-download').getAttribute('href');
+  expect(sheet).toBeTruthy();
+  const base = await page.evaluate(async ({ sheet, change, duplicate, missing }) => {
+    const image = new Image();
+    image.src = sheet!;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 768;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#7b8d9f';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (change) {
+      ctx.translate(78, -18);
+      ctx.rotate(0.15);
+      ctx.scale(0.92, 0.92);
+    }
+    ctx.fillStyle = '#ad917d';
+    ctx.fillRect(230, 160, 310, 460);
+    ctx.fillStyle = '#6d493e';
+    ctx.fillRect(310, 265, 150, 100);
+    ctx.drawImage(image, 145, 165, 350, 350, 136, 167, 112, 112);
+    if (!missing) ctx.drawImage(image, 605, 165, 350, 350, 450, 480, 112, 112);
+    if (duplicate) ctx.drawImage(image, 145, 165, 350, 350, 480, 140, 112, 112);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }, { sheet, change, duplicate, missing });
+  return { name: 'synthetic-markers.png', mimeType: 'image/png', buffer: Buffer.from(base, 'base64') };
+}
+
+test('rotated and scaled ArUco anchors align a torso scenario without requesting Face Landmarker', async ({ page }) => {
+  const modelRequests: string[] = [];
+  page.on('request', request => {
+    if (request.url().includes('/mediapipe/')) modelRequests.push(request.url());
+  });
+  await page.goto('/');
+  await page.getByLabel('Операция').selectOption('abdomen');
+  await page.getByLabel('Ракурс').selectOption('profile-right');
+  await page.locator('#photo-0').setInputFiles(await markerPhoto(page, false));
+  await page.locator('#photo-1').setInputFiles(await markerPhoto(page, true));
+  await expect(page.locator('#auto-status')).toContainText('выравнивание по меткам A и B');
+  await expect(page.locator('#crop-warning')).toBeHidden();
+  await page.getByText('Поправить точки', { exact: true }).tap();
+  await expect(page.locator('.point:visible')).toHaveCount(4);
+  await expect(page.locator('#select-1-0')).toHaveText('Центр метки A');
+  const alignmentError = await page.evaluate(() => {
+    const frames = [0, 1].map(i => document.querySelector<HTMLCanvasElement>(`#frame-${i}`)!
+      .getContext('2d')!.getImageData(100, 100, 280, 400).data);
+    return frames[0].reduce((sum, value, i) => sum + Math.abs(value - frames[1][i]), 0) / frames[0].length;
+  });
+  expect(alignmentError).toBeLessThan(4);
+  await page.getByRole('button', { name: 'Подготовить JPEG' }).tap();
+  await assertJpegMatchesCrop(page, 1, 'posle.jpg');
+  expect(modelRequests).toEqual([]);
+
+  await page.getByLabel('Опоры').selectOption('manual');
+  await expect(page.locator('#auto-status')).toContainText('Выберите опоры вручную');
+  await expect(page.locator('#frame-0')).toBeVisible();
+  await expect(page.locator('#downloads')).toBeHidden();
+  await page.getByText('Поправить точки', { exact: true }).tap();
+  await expect(page.locator('.point:visible')).toHaveCount(0);
+});
+
+test('missing and duplicated marker IDs require manual comparison', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Опоры').selectOption('markers');
+  await page.locator('#photo-0').setInputFiles(await markerPhoto(page, false));
+  await page.locator('#photo-1').setInputFiles(await markerPhoto(page, true, true));
+  await expect(page.locator('#auto-status')).toContainText('Не удалось надёжно сопоставить метки');
+  await page.locator('#photo-1').setInputFiles(await markerPhoto(page, true, false, true));
+  await expect(page.locator('#auto-status')).toContainText('Не удалось надёжно сопоставить метки');
+  await page.getByText('Ручная подгонка «После»', { exact: true }).tap();
+  await slider(page, 'angle', -5);
+  await page.getByText('Изменить обрезку', { exact: true }).tap();
+  await page.getByRole('button', { name: 'Подобрать обрезку' }).tap();
+  await page.getByRole('button', { name: 'Подготовить JPEG' }).tap();
+  await expect(page.locator('#downloads a')).toHaveCount(3);
+});
+
+test('quarter views accept matching visible eyes and reject the opposite side', async ({ page }) => {
+  await page.goto('/');
+  const threeQuarter = fixture('synthetic-quarter.jpg');
+  await page.getByLabel('Ракурс').selectOption('quarter-left');
+  await page.locator('#photo-0').setInputFiles(threeQuarter);
+  await page.locator('#photo-1').setInputFiles(await changedPortrait(page, threeQuarter));
+  await expect(page.locator('#auto-status')).toContainText('выравнивание по внешним уголкам глаз', { timeout: 22_000 });
+
+  await page.locator('#photo-1').setInputFiles(await changedPortrait(page, threeQuarter, true));
+  await expect(page.locator('#auto-status')).toContainText('Не удалось подобрать надёжные опоры', { timeout: 22_000 });
+
+  await page.getByLabel('Ракурс').selectOption('quarter-right');
+  await page.locator('#photo-0').setInputFiles(await changedPortrait(page, threeQuarter, true, false));
+  await expect(page.locator('#auto-status')).toContainText('выравнивание по внешним уголкам глаз', { timeout: 22_000 });
+  await page.getByRole('button', { name: 'Подготовить JPEG' }).tap();
+  await expect(page.locator('#downloads a')).toHaveCount(3);
+});
+
+test('each operation exposes its supported angles', async ({ page }) => {
+  await page.goto('/');
+  const operation = page.getByLabel('Операция');
+  const view = page.getByLabel('Ракурс');
+  await expect(view.locator('option')).toHaveCount(6);
+  await expect(view.locator('option[value="basal"]')).toHaveText('Базальный вид');
+  await operation.selectOption('smas');
+  await expect(view.locator('option')).toHaveCount(5);
+  await expect(view.locator('option[value="quarter-right"]')).toHaveText('Правый полупрофиль');
+  for (const value of ['breast', 'abdomen']) {
+    await operation.selectOption(value);
+    await expect(view.locator('option')).toHaveCount(5);
+    await expect(view.locator('option[value="profile-left"]')).toHaveText('Слева сбоку');
+  }
 });

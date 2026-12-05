@@ -15,7 +15,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; min-width: 280px; }
 [hidden] { display: none !important; }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button, a, summary, .slot { -webkit-tap-highlight-color: transparent; }
 button {
   min-height: 44px;
@@ -49,7 +49,6 @@ a { color: var(--accent); }
 }
 main { max-width: 53rem; margin: auto; padding: clamp(1.1rem, 4vw, 2.5rem) clamp(.8rem, 3vw, 1.8rem) 3rem; }
 .intro { padding: .15rem .25rem clamp(1.1rem, 3vw, 1.8rem); }
-.intro .profile { color: var(--accent); font-size: .86rem; font-weight: 720; margin: 0 0 .5rem; }
 h1 { font-size: clamp(2rem, 7vw, 3.25rem); font-weight: 750; letter-spacing: -.055em; line-height: 1.06; margin: 0 0 .48rem; }
 h2 { font-size: clamp(1.04rem, 3.8vw, 1.35rem); line-height: 1.22; letter-spacing: -.025em; margin: 0; }
 h3 { margin: .15rem 0 .5rem; font-size: .95rem; }
@@ -65,6 +64,15 @@ p { margin: 0; }
   box-shadow: 0 2px 6px #122b2110;
 }
 .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
+.profile-settings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .55rem; margin-top: .8rem; }
+.profile-settings label { display: grid; gap: .25rem; min-width: 0; color: var(--quiet); font-size: .84rem; font-weight: 650; }
+.profile-settings select {
+  min-height: 44px; width: 100%; padding: .5rem; border: 1px solid var(--line); border-radius: .6rem;
+  background: #fff; color: var(--ink); font-size: 1rem;
+}
+.profile-hint { margin-top: .5rem; color: var(--quiet); font-size: .84rem; line-height: 1.4; }
+.marker-help { margin-top: .25rem; }
+.marker-download { display: inline-flex; min-height: 44px; align-items: center; }
 .slots { margin-top: .85rem; }
 .slot {
   min-width: 0;
@@ -142,6 +150,10 @@ input[type=range] { display: block; width: 100%; height: 33px; margin: 0; accent
 #downloads > div { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--line); padding: .22rem 0; }
 #downloads a { min-height: 44px; display: inline-flex; align-items: center; font-weight: 650; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+@media (max-width: 540px) {
+  .profile-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-settings label:last-child { grid-column: 1 / -1; }
+}
 @media (max-width: 470px) {
   .save { grid-template-columns: minmax(0, 1fr); }
   .controls { grid-template-columns: minmax(0, 1fr); }

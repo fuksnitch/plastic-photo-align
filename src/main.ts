@@ -7,7 +7,10 @@ import {
   adjust, center, centeredFit, clamp, covers, cropAt, distance, identity, initialCrop, map, neutral, solve,
   type Adjustment, type Anchors, type Point, type Rect, type Transform,
 } from './alignment.ts';
-import { rhinoplastyFrontal as profile } from './profile.ts';
+import {
+  comparisonCrop, eyeView, operations, rhinoplastyFrontal,
+  type AnchorMode, type Operation, type View,
+} from './profile.ts';
 import type { Detection } from './auto-landmarks.ts';
 
 document.querySelector('#app')!.innerHTML = template;
@@ -16,6 +19,7 @@ const input = (id: string) => el<HTMLInputElement>(id);
 const button = (id: string) => el<HTMLButtonElement>(id);
 const canvas = (id: string) => el<HTMLCanvasElement>(id);
 const detail = (id: string) => el<HTMLDetailsElement>(id);
+const select = (id: string) => el<HTMLSelectElement>(id);
 
 type Slot = {
   photo: HTMLCanvasElement | null;
@@ -27,6 +31,15 @@ type Slot = {
 const makeSlot = (): Slot => ({ photo: null, anchors: [null, null], active: 0, ticket: 0, loading: false });
 const slots = [makeSlot(), makeSlot()];
 const names = ['До', 'После'];
+const labels = {
+  eyes: { names: rhinoplastyFrontal.anchors.map(anchor => anchor.label), pins: ['Л', 'П'] },
+  markers: { names: ['Центр метки A', 'Центр метки B'], pins: ['A', 'B'] },
+  points: { names: ['Точка A', 'Точка B'], pins: ['A', 'B'] },
+};
+let operation: Operation = 'rhinoplasty';
+let view: View = operations.rhinoplasty.views[0];
+let anchorMode: AnchorMode = 'auto';
+let anchorKind: keyof typeof labels = 'eyes';
 let revision = 0;
 let exportRevision = 0;
 let urls: string[] = [];
@@ -47,10 +60,14 @@ function photos() {
 
 function anchorTransform(pair: NonNullable<ReturnType<typeof photos>>) {
   const { before, after } = pair;
-  const solved = solve(slots[0].anchors, slots[1].anchors, before, after, profile.minAnchorDistance);
-  if (!solved) return null;
-  const scaleRatio = Math.hypot(solved.a, solved.b) / centeredFit(before, after).a;
-  return scaleRatio >= 0.2 && scaleRatio <= 5 ? solved : null;
+  const solved = solve(slots[0].anchors, slots[1].anchors, before, after, rhinoplastyFrontal.minAnchorDistance,
+    anchorKind === 'eyes' ? 'left-to-right' : 'labeled');
+  return solved && plausibleScale(pair, solved) ? solved : null;
+}
+
+function plausibleScale({ before, after }: NonNullable<ReturnType<typeof photos>>, transform: Transform) {
+  const scaleRatio = Math.hypot(transform.a, transform.b) / centeredFit(before, after).a;
+  return scaleRatio >= 0.2 && scaleRatio <= 5;
 }
 
 function currentTransform(pair: NonNullable<ReturnType<typeof photos>>) {
@@ -89,7 +106,7 @@ function fittedCrop() {
     const y = Math.min(...ys);
     face = { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
   }
-  crop = initialCrop(pair.before, pair.after, transform, profile.crop.aspect, face, profile.crop.facePadding);
+  crop = initialCrop(pair.before, pair.after, transform, comparisonCrop.aspect, face, comparisonCrop.facePadding);
 }
 
 const number = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 });
@@ -105,7 +122,7 @@ function syncCropControls(before: HTMLCanvasElement, bounds: Rect) {
   const midpoint = center(bounds);
   showSlider('crop-x', midpoint.x / before.width * 100);
   showSlider('crop-y', midpoint.y / before.height * 100);
-  showSlider('crop-size', bounds.width / Math.min(before.width, before.height * profile.crop.aspect) * 100);
+  showSlider('crop-size', bounds.width / Math.min(before.width, before.height * comparisonCrop.aspect) * 100);
 }
 
 function syncManualControls() {
@@ -148,7 +165,7 @@ function renderPreview() {
   const points = el('points-status');
   const allPlaced = slots.every(slot => slot.anchors.every(Boolean));
   const pointsMessage = allPlaced && !anchorTransform(pair)
-    ? 'Проверьте стороны и расстояние между точками. Поставьте их дальше друг от друга или используйте ручную подгонку.' : '';
+    ? 'Проверьте, что точки соответствуют друг другу на обоих фото и стоят достаточно далеко. Можно также подогнать кадр вручную.' : '';
   if (points.textContent !== pointsMessage) points.textContent = pointsMessage;
 }
 
@@ -182,6 +199,10 @@ function showPoints(i: number) {
   const { anchors, active, photo } = slots[i];
   anchors.forEach((point, j) => {
     const pin = el(`pin-${i}-${j}`);
+    const label = labels[anchorKind].names[j];
+    pin.textContent = labels[anchorKind].pins[j];
+    button(`select-${i}-${j}`).textContent = label;
+    button(`reset-${i}-${j}`).setAttribute('aria-label', `Сбросить: ${label}, «${names[i]}»`);
     pin.hidden = !point || !photo;
     if (point && photo) {
       pin.style.left = `${point.x / photo.width * 100}%`;
@@ -196,34 +217,82 @@ function autoStatus(text: string) {
   el('auto-status').textContent = text;
 }
 
+function showAnchorHelp() {
+  const hint = anchorKind === 'eyes' ? 'Укажите внешние уголки глаз слева и справа на каждом фото.' :
+    anchorKind === 'markers' ? 'Укажите центры тех же меток A и B на каждом фото.' :
+      'Укажите две соответствующие точки A и B на каждом фото.';
+  el('points-hint').textContent = `${hint} ${operations[operation].anchorHint} Точку можно перетащить или подвинуть стрелками.`;
+}
+
+function finishProposal(message: string) {
+  waitingForModel = false;
+  autoStatus(message);
+  showAnchorHelp();
+  if (!cropEdited) fittedCrop();
+  slots.forEach((_, i) => showPoints(i));
+  invalidateExports();
+  renderPreview();
+}
+
 async function propose(rev: number) {
   const pair = photos();
   if (!pair) return;
+  if (anchorMode === 'manual') {
+    autoStatus('Выберите опоры вручную или подгоните «После» без точек.');
+    return;
+  }
+  const eligibleEyeView = anchorMode === 'auto' ? eyeView(operation, view) : null;
   waitingForModel = true;
-  autoStatus('Ищем внешние уголки глаз… Можно сразу подогнать кадры вручную.');
-  // Allow a paint before the synchronous inference runs.
+  autoStatus(eligibleEyeView ? 'Ищем метки или внешние уголки глаз…' : 'Ищем метки A и B…');
+  const current = () => rev === revision && waitingForModel;
+  // Let the browser paint the status before either detector runs synchronously.
   const nextFrame = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  let markerFailed = false;
+  try {
+    const { markerAlignment } = await import('./auto-markers.ts');
+    await nextFrame();
+    if (!current()) return;
+    const result = markerAlignment(pair.before, pair.after, rhinoplastyFrontal.minAnchorDistance);
+    if (result && plausibleScale(pair, result.transform)) {
+      anchorKind = 'markers';
+      slots.forEach((slot, i) => { slot.anchors = result.anchors[i]; });
+      finishProposal('Предложено выравнивание по меткам A и B. Проверьте пару и обрезку.');
+      return;
+    }
+  } catch {
+    if (!current()) return;
+    markerFailed = true;
+  }
+  if (!eligibleEyeView) {
+    finishProposal(markerFailed
+      ? 'Распознавание меток недоступно. Укажите точки или подгоните «После» вручную.'
+      : 'Не удалось надёжно сопоставить метки A и B. Укажите точки или подгоните «После» вручную.');
+    return;
+  }
+
+  autoStatus('Ищем внешние уголки глаз… Можно сразу подогнать кадры вручную.');
   try {
     const { getDetector, closeDetector } = await import('./auto-landmarks.ts');
-    if (rev !== revision || !waitingForModel) return;
+    if (!current()) return;
     releaseDetector = closeDetector;
     const detect = await getDetector();
     await nextFrame();
-    if (rev !== revision || !waitingForModel) return;
-    const findings: [Detection | null, Detection | null] = [detect(pair.before), detect(pair.after)];
-    waitingForModel = false;
-    findings.forEach((result, i) => { if (result) slots[i].anchors = result.anchors; });
-    faceBounds = [findings[0]?.face ?? null, findings[1]?.face ?? null];
-    if (anchorTransform(pair)) autoStatus('Предложено выравнивание по внешним уголкам глаз. Проверьте пару.');
-    else autoStatus('Не удалось подобрать надёжные опоры для пары. Поправьте точки или подгоните «После» вручную.');
-    if (!cropEdited) fittedCrop();
-    slots.forEach((_, i) => showPoints(i));
-    invalidateExports();
-    renderPreview();
+    if (!current()) return;
+    const findings: [Detection | null, Detection | null] = [
+      detect(pair.before, eligibleEyeView), detect(pair.after, eligibleEyeView),
+    ];
+    const [before, after] = findings;
+    faceBounds = [before?.face ?? null, after?.face ?? null];
+    if (before && after && Math.abs(before.yaw - after.yaw) <= 12) {
+      slots.forEach((slot, i) => { slot.anchors = findings[i]!.anchors; });
+      if (anchorTransform(pair)) {
+        finishProposal('Предложено выравнивание по внешним уголкам глаз. Проверьте пару.');
+        return;
+      }
+    }
+    finishProposal('Не удалось подобрать надёжные опоры для пары. Поправьте точки или подгоните «После» вручную.');
   } catch {
-    if (rev !== revision || !waitingForModel) return;
-    waitingForModel = false;
-    autoStatus('Авторазметка недоступна. Поставьте точки или подгоните «После» вручную.');
+    if (current()) finishProposal('Авторазметка недоступна. Поставьте точки или подгоните «После» вручную.');
   }
 }
 
@@ -237,6 +306,8 @@ function setOverlay(enabled: boolean) {
 
 function resetPairSettings() {
   waitingForModel = false;
+  anchorKind = anchorMode === 'markers' ? 'markers' : anchorMode === 'auto' && eyeView(operation, view) ? 'eyes' : 'points';
+  showAnchorHelp();
   changedPoints = false;
   cropEdited = false;
   crop = null;
@@ -355,7 +426,7 @@ slots.forEach((slot, i) => {
     const y = point.y + (event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0);
     setAnchor(i, slot.active, { x: clamp(x, 0, photo.width), y: clamp(y, 0, photo.height) });
   });
-  profile.anchors.forEach((_, j) => {
+  labels.eyes.names.forEach((_, j) => {
     button(`select-${i}-${j}`).addEventListener('click', () => {
       slot.active = j;
       showPoints(i);
@@ -367,6 +438,47 @@ slots.forEach((slot, i) => {
       target.focus({ preventScroll: true });
     });
   });
+});
+
+function syncViews() {
+  const options = operations[operation].views.map(option => new Option(option.label, option.id));
+  select('view').replaceChildren(...options);
+  select('view').value = view.id;
+}
+
+function syncScenario(restart: boolean) {
+  const modeHint = anchorMode === 'manual'
+    ? 'Укажите соответствующие точки или подгоните фото вручную.'
+    : anchorMode === 'auto' && eyeView(operation, view)
+      ? 'Автоопоры по меткам или видимым уголкам глаз.'
+      : 'Автоопоры по меткам A/B. Без меток доступны ручные точки.';
+  el('profile-hint').textContent = `${modeHint} Стороны ракурса указаны со стороны пациента.`;
+  el('view-notice').textContent = (operation === 'rhinoplasty' || operation === 'smas'
+    ? 'Разный поворот головы, высоту камеры или перспективу выравнивание не исправляет.' :
+      'Разную позу, высоту камеры или перспективу выравнивание не исправляет.') +
+    ' Если ракурсы отличаются, выберите другую пару.';
+  if (!restart) { showAnchorHelp(); return; }
+  const rev = ++revision;
+  resetPairSettings();
+  slots.forEach((_, i) => showPoints(i));
+  fittedCrop();
+  renderPreview();
+  void propose(rev);
+}
+
+select('operation').addEventListener('change', () => {
+  operation = select('operation').value as Operation;
+  view = operations[operation].views[0];
+  syncViews();
+  syncScenario(true);
+});
+select('view').addEventListener('change', () => {
+  view = operations[operation].views.find(option => option.id === select('view').value) ?? operations[operation].views[0];
+  syncScenario(true);
+});
+select('anchor-mode').addEventListener('change', () => {
+  anchorMode = select('anchor-mode').value as AnchorMode;
+  syncScenario(true);
 });
 
 button('side').addEventListener('click', () => setOverlay(false));
@@ -406,8 +518,8 @@ cropped.forEach(id => input(id).addEventListener('input', () => {
   const value = input(id).valueAsNumber / 100;
   if (id === 'crop-x') midpoint.x = value * before.width;
   if (id === 'crop-y') midpoint.y = value * before.height;
-  const width = id === 'crop-size' ? value * Math.min(before.width, before.height * profile.crop.aspect) : crop.width;
-  crop = cropAt(midpoint, width, profile.crop.aspect);
+  const width = id === 'crop-size' ? value * Math.min(before.width, before.height * comparisonCrop.aspect) : crop.width;
+  crop = cropAt(midpoint, width, comparisonCrop.aspect);
   cropEdited = true;
   invalidateExports();
   renderPreview();
@@ -495,5 +607,7 @@ button('clear').addEventListener('click', () => {
   renderPreview();
 });
 
+syncViews();
+syncScenario(false);
 showSlider('opacity', 50);
 syncManualControls();

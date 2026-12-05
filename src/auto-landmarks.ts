@@ -1,8 +1,8 @@
 import { FaceLandmarker, FilesetResolver, type NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { distance, validAnchors, type Anchors, type Point, type Rect } from './alignment.ts';
-import { rhinoplastyFrontal as profile } from './profile.ts';
+import { rhinoplastyFrontal as profile, type EyeView } from './profile.ts';
 
-export type Detection = { anchors: Anchors; face: Rect };
+export type Detection = { anchors: Anchors; face: Rect; yaw: number };
 
 const assets = `${import.meta.env.BASE_URL}mediapipe/`;
 let model: Promise<FaceLandmarker> | null = null;
@@ -50,7 +50,7 @@ function eyeHasDetail(context: CanvasRenderingContext2D, upper: Point, lower: Po
   return false;
 }
 
-function readFace(landmarks: NormalizedLandmark[], photo: HTMLCanvasElement): Detection | null {
+function readFace(landmarks: NormalizedLandmark[], photo: HTMLCanvasElement, view: EyeView): Detection | null {
   const size = photo;
   const point = (index: number) => ({
     x: landmarks[index].x * size.width,
@@ -61,12 +61,19 @@ function readFace(landmarks: NormalizedLandmark[], photo: HTMLCanvasElement): De
   if (!validAnchors(anchors, size, profile.minAnchorDistance)) return null;
   const tilt = Math.abs(Math.atan2(right.y - left.y, right.x - left.x) * 180 / Math.PI);
   if (tilt > profile.maxAutoTilt) return null;
+  const [leftMesh, rightMesh] = profile.anchors.map(eye => landmarks[eye.landmark]);
+  const yaw = Math.atan2((rightMesh.z - leftMesh.z) * size.width, distance(left, right)) * 180 / Math.PI;
+  if (!Number.isFinite(yaw)) return null;
+  // Eye depth is a coarse rejection check for side and extreme pose, not camera calibration.
+  if (view === 'frontal' && Math.abs(yaw) > 22) return null;
+  if (view === 'quarter-left' && (yaw > -16 || yaw < -60)) return null;
+  if (view === 'quarter-right' && (yaw < 16 || yaw > 60)) return null;
 
   const widths = profile.anchors.map(eye => distance(point(eye.landmark), point(eye.inner)));
   const eyeOrder = point(profile.anchors[0].inner).x < point(profile.anchors[1].inner).x;
   const eyesOpen = profile.anchors.every((eye, i) => widths[i] > distance(left, right) * 0.12 &&
     distance(point(eye.upper), point(eye.lower)) / widths[i] >= profile.minEyeOpening);
-  if (!eyeOrder || !eyesOpen || Math.max(...widths) / Math.min(...widths) > 1.8) return null;
+  if (!eyeOrder || !eyesOpen || Math.max(...widths) / Math.min(...widths) > (view === 'frontal' ? 1.8 : 2.2)) return null;
   // Landmark geometry can look plausible over a drape. Flat eye regions are unreliable.
   const context = photo.getContext('2d')!;
   if (!profile.anchors.every((eye, i) => eyeHasDetail(context, point(eye.upper), point(eye.lower), widths[i]))) return null;
@@ -77,7 +84,7 @@ function readFace(landmarks: NormalizedLandmark[], photo: HTMLCanvasElement): De
   const y = Math.min(...points.map(p => p.y));
   const width = Math.max(...points.map(p => p.x)) - x;
   const height = Math.max(...points.map(p => p.y)) - y;
-  return { anchors, face: { x, y: y - height * 0.12, width, height: height * 1.12 } };
+  return { anchors, yaw, face: { x, y: y - height * 0.12, width, height: height * 1.12 } };
 }
 
 export function closeDetector() {
@@ -88,9 +95,9 @@ export function closeDetector() {
 
 export async function getDetector() {
   const landmarker = await loadModel();
-  return (photo: HTMLCanvasElement) => {
+  return (photo: HTMLCanvasElement, view: EyeView = 'frontal') => {
     const faces = landmarker.detect(photo).faceLandmarks;
     if (faces.length !== 1) return null;
-    return readFace(faces[0], photo);
+    return readFace(faces[0], photo, view);
   };
 }
