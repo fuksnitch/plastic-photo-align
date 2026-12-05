@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { unzipSync } from 'fflate';
 
 async function useSyntheticCamera(page: Page) {
   await page.addInitScript(() => {
@@ -116,7 +115,14 @@ test('a photo from the gallery can provide the reference even when camera access
   await page.locator('#live-reference').setInputFiles(reference);
   await expect(page.locator('#live-guide-kind')).toHaveText('Контур кадра «До»', { useInnerText: false });
   await page.locator('#live-review-title').tap();
-  await expect(page.locator('.live-shot[data-stage="0"] a')).toHaveAttribute('download', 'do-1.jpg');
+  await expect(page.locator('.live-shot[data-stage="0"] a')).toHaveAttribute('download', 'oriented.jpg');
+  await page.reload();
+  await expect(page.locator('#hint-live')).toContainText('кадров: 1');
+  await page.getByRole('button', { name: 'Лайв-фото' }).tap();
+  await page.locator('#live-originals summary').tap();
+  const [source] = await Promise.all([page.waitForEvent('download'), page.locator('#live-originals [download="oriented.jpg"]').tap()]);
+  expect(await readFile((await source.path())!)).toEqual(await readFile(reference));
+  await page.locator('#live-review-title').tap();
   await page.getByRole('button', { name: 'Удалить черновик' }).tap();
   await expect(page.locator('#live-review')).toBeHidden();
   await expect(page.locator('#live-view')).toBeEnabled();
@@ -227,12 +233,11 @@ test('live series survives closing the tab, classifies shuffled angles and expor
   await resumed.getByRole('button', { name: 'Собрать найденные пары' }).tap();
   await expect(resumed.locator('#series-live-summary')).toContainText('Кадров без пары: 1');
   await expect(resumed.locator('#series-pairs article')).toHaveCount(3, { timeout: 25_000 });
-  const zip = resumed.getByRole('link', { name: 'Скачать ZIP' });
-  await expect(zip).toBeVisible({ timeout: 25_000 });
-  const [download] = await Promise.all([resumed.waitForEvent('download'), zip.tap()]);
-  expect(Object.keys(unzipSync(await readFile((await download.path())!))).sort()).toEqual([
-    'do-posle-frontal.jpg', 'do-posle-quarter-left.jpg', 'do-posle-quarter-right.jpg',
-  ]);
+  await expect(resumed.locator('#series-downloads a')).toHaveCount(3, { timeout: 25_000 });
+  const files = await resumed.locator('#series-downloads a').evaluateAll(links => links.map(link => (link as HTMLAnchorElement).download));
+  expect(files).toEqual(['do-posle-frontal.jpg', 'do-posle-quarter-left.jpg', 'do-posle-quarter-right.jpg']);
+  await resumed.locator('#series-originals summary').tap();
+  await expect(resumed.locator('#series-originals a')).toHaveCount(12);
   await resumed.getByRole('button', { name: 'К кадрам серии' }).tap();
   await expect(resumed.locator('.live-shot[data-stage="0"]')).toHaveCount(8);
   await expect(resumed.locator('.live-shot[data-stage="1"]')).toHaveCount(4);
@@ -325,12 +330,10 @@ test('live review recovers the four missing views and exports all seven manually
   await expect(page.locator('#live-storage')).toContainText('Черновик сохранён');
   await page.locator('#live-compare').tap();
   await expect(page.locator('.series-pair')).toHaveCount(7, { timeout: 35_000 });
-  const zip = page.locator('a[download="do-posle-seriya.zip"]');
-  await expect(zip).toBeVisible({ timeout: 35_000 });
-  const [download] = await Promise.all([page.waitForEvent('download'), zip.tap()]);
-  expect(Object.keys(unzipSync(await readFile((await download.path())!))).sort()).toEqual(
-    angles.map(angle => `do-posle-${angle}.jpg`).sort(),
-  );
+  const links = page.locator('#series-downloads a');
+  await expect(links).toHaveCount(7, { timeout: 35_000 });
+  const files = await links.evaluateAll(entries => entries.map(link => (link as HTMLAnchorElement).download));
+  expect(files.sort()).toEqual(angles.map(angle => `do-posle-${angle}.jpg`).sort());
 });
 
 async function useLensFixture(page: Page, mode: 'physical' | 'virtual' | 'ultra-only') {
@@ -454,7 +457,7 @@ test('the shutter refuses a reported switch to 0.5× after the preview started',
   expect((await lensState(page)).stopped).toEqual(['virtual', 'main']);
 });
 
-test('abdomen live capture keeps front and rear separate through a ZIP export', async ({ page }) => {
+test('abdomen live capture keeps front and rear as separate JPEGs', async ({ page }) => {
   test.setTimeout(55_000);
   await usePortraitCamera(page);
   const fixture = (await readFile(new URL('./fixtures/synthetic-face.jpg', import.meta.url))).toString('base64');
@@ -472,10 +475,8 @@ test('abdomen live capture keeps front and rear separate through a ZIP export', 
   }
   await page.locator('#live-compare').tap();
   await expect(page.locator('.series-pair h3')).toHaveText(['Спереди', 'Сзади']);
-  const zip = page.getByRole('link', { name: 'Скачать ZIP' });
-  await expect(zip).toBeVisible();
-  const [download] = await Promise.all([page.waitForEvent('download'), zip.tap()]);
-  expect(Object.keys(unzipSync(await readFile((await download.path())!))).sort()).toEqual([
-    'do-posle-frontal.jpg', 'do-posle-rear.jpg',
-  ]);
+  const links = page.locator('#series-downloads a');
+  await expect(links).toHaveCount(2);
+  const files = await links.evaluateAll(entries => entries.map(link => (link as HTMLAnchorElement).download));
+  expect(files).toEqual(['do-posle-frontal.jpg', 'do-posle-rear.jpg']);
 });

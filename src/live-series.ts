@@ -8,6 +8,7 @@ export type LiveShot = {
   id: string;
   stage: Stage;
   file: File;
+  original?: File;
   angle: SeriesView | null;
   manualAngle?: boolean;
   scanned: boolean;
@@ -18,6 +19,7 @@ export type LivePair = { view: SeriesView; before: LiveShot; after: LiveShot };
 export type LiveComparison = {
   setup: LiveSetup;
   pairs: LivePair[];
+  shots: readonly LiveShot[];
   missing: number;
   alternates: number;
   gaps: { view: SeriesView; stage: Stage }[];
@@ -57,5 +59,5 @@ export function matchLiveSeries(shots: readonly LiveShot[], setup: LiveSetup): L
   const alternates = shots.filter(shot => shot.angle && pairedViews.has(shot.angle)).length - pairs.length * 2;
   const unknown: [number, number] = [0, 0];
   for (const shot of shots) if (!shot.angle) unknown[shot.stage]++;
-  return { setup, pairs, missing: shots.length - pairs.length * 2 - alternates, alternates, gaps, unknown };
+  return { setup, pairs, shots: [...shots], missing: shots.length - pairs.length * 2 - alternates, alternates, gaps, unknown };
 }

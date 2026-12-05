@@ -3,11 +3,11 @@ import type { LiveSetup, LiveShot } from './live-series.ts';
 const seriesStore = 'series';
 const jpegStore = 'jpegs';
 const setupKey = 'setup';
-type ShotMetadata = Omit<LiveShot, 'file'> & { filename: string };
+type ShotMetadata = Omit<LiveShot, 'file' | 'original'> & { filename: string; original?: { name: string; type: string } };
 type Draft = { setup: LiveSetup | null; shots: LiveShot[] };
 
-function metadata({ file, ...shot }: LiveShot): ShotMetadata {
-  return { ...shot, filename: file.name };
+function metadata({ file, original, ...shot }: LiveShot): ShotMetadata {
+  return { ...shot, filename: file.name, original: original && { name: original.name, type: original.type } };
 }
 
 export function createLiveDraft() {
@@ -77,13 +77,21 @@ export function createLiveDraft() {
           const next = (index: number) => {
             const photo = photos[index];
             if (!photo) return;
-            const { filename, ...shot } = photo;
+            const { filename, original, ...shot } = photo;
             const jpeg = jpegs.get(shot.id);
             jpeg.onsuccess = () => {
-              if (jpeg.result instanceof ArrayBuffer) {
-                draft.shots.push({ ...shot, file: new File([jpeg.result], filename, { type: 'image/jpeg' }) });
+              if (!(jpeg.result instanceof ArrayBuffer)) { next(index + 1); return; }
+              const restored: LiveShot = { ...shot, file: new File([jpeg.result], filename, { type: 'image/jpeg' }) };
+              draft.shots.push(restored);
+              if (original) {
+                const source = jpegs.get(`original:${shot.id}`);
+                source.onsuccess = () => {
+                  if (source.result instanceof ArrayBuffer) restored.original = new File([source.result], original.name, { type: original.type });
+                  next(index + 1);
+                };
+              } else {
+                next(index + 1);
               }
-              next(index + 1);
             };
           };
           next(0);
@@ -92,10 +100,11 @@ export function createLiveDraft() {
     },
     async append(setup: LiveSetup, shot: LiveShot) {
       // Use raw JPEG bytes so storing a frame does not depend on the browser's Blob storage backend.
-      const bytes = await shot.file.arrayBuffer();
+      const [bytes, original] = await Promise.all([shot.file.arrayBuffer(), shot.original?.arrayBuffer()]);
       return mutate(setup, true, (series, jpegs) => {
         series.add(metadata(shot), shot.id);
         jpegs.add(bytes, shot.id);
+        if (original) jpegs.add(original, `original:${shot.id}`);
       });
     },
     update(setup: LiveSetup, shot: LiveShot) {
@@ -109,6 +118,7 @@ export function createLiveDraft() {
       return mutate(setup, false, (series, jpegs) => {
         series.delete(shot.id);
         jpegs.delete(shot.id);
+        if (shot.original) jpegs.delete(`original:${shot.id}`);
         if (!empty) return;
         const count = series.count();
         count.onsuccess = () => { if (count.result === 1) series.delete(setupKey); };

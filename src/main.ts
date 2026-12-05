@@ -1,4 +1,4 @@
-import { renderResultSaving } from './result-saving.ts';
+import { mountOriginalSaving, renderResultSaving } from './result-saving.ts';
 import './style.css';
 import { template } from './editor-template.ts';
 import { importPhoto, release } from './import-photo.ts';
@@ -28,15 +28,19 @@ const select = (id: string) => el<HTMLSelectElement>(id);
 
 type Slot = {
   photo: HTMLCanvasElement | null;
+  original: File | null;
   anchors: Anchors;
   active: number;
   ticket: number;
   loading: boolean;
 };
-const makeSlot = (): Slot => ({ photo: null, anchors: [null, null], active: 0, ticket: 0, loading: false });
+const makeSlot = (): Slot => ({ photo: null, original: null, anchors: [null, null], active: 0, ticket: 0, loading: false });
 const slots = [makeSlot(), makeSlot()];
 const branding = createBranding();
 const names = ['До', 'После'];
+const updateOriginals = mountOriginalSaving(el('pair-originals'), () => {
+  el('pair-source-message').textContent = 'Меню отправки недоступно. Исходники можно скачать отдельно.';
+});
 const labels = {
   eyes: { names: rhinoplastyFrontal.anchors.map(anchor => anchor.label), pins: ['Л', 'П'] },
   forehead: { names: ['Опора на лбу слева', 'Опора на лбу справа'], pins: ['Л', 'П'] },
@@ -151,6 +155,12 @@ function renderPreview() {
   const pair = photos();
   const ready = Boolean(pair && crop);
   el('editor').hidden = el('save').hidden = !ready;
+  const sourcePanel = el('pair-source-panel');
+  const sourceHome = el(ready ? 'save' : 'pair-intake');
+  if (sourcePanel.parentElement !== sourceHome) sourceHome.insertBefore(sourcePanel, ready ? el('pair-branding') : null);
+  sourcePanel.hidden = !slots.some(slot => slot.original);
+  updateOriginals(slots.flatMap(({ original }, i) => original ? [{ file: original, title: names[i] }] : []));
+  slots.forEach(({ loading }, i) => input(`photo-${i}`).parentElement?.classList.toggle('slot-loading', loading));
   syncClear();
   if (!pair || !crop) {
     brandEditor.close();
@@ -171,6 +181,8 @@ function renderPreview() {
   const message = missing.length ? `Обрезка выходит за границы фото ${missing.join(' и ')}. Откройте «Изменить обрезку» и сдвиньте или уменьшите её.` : '';
   if (warning.textContent !== message) warning.textContent = message;
   button('export').disabled = !!missing.length || exporting;
+  button('export').textContent = exporting ? 'Готовим JPEG…' : 'Подготовить JPEG';
+  button('export').classList.toggle('loading-text', exporting);
 
   const points = el('points-status');
   const allPlaced = slots.every(slot => slot.anchors.every(Boolean));
@@ -225,6 +237,7 @@ function showPoints(i: number) {
 
 function autoStatus(text: string) {
   el('auto-status').textContent = text;
+  el('auto-status').classList.toggle('loading-text', waitingForModel);
 }
 
 function showAnchorHelp() {
@@ -349,6 +362,8 @@ async function load(i: number, file: File) {
     const rev = ++revision;
     release(slot.photo);
     slot.photo = photo;
+    slot.original = file;
+    el('pair-source-message').textContent = '';
     el(`import-message-${i}`).textContent = '';
     resetPairSettings();
     slots.forEach((_, index) => paintSource(index));
@@ -549,9 +564,7 @@ button('refit-crop').addEventListener('click', () => {
 function showDownloads(jpegs: Jpegs, rev: number) {
   const area = el('downloads');
   urls = renderResultSaving(area, {
-    main: { file: jpegs.pair, label: 'Скачать JPEG' },
-    share: [jpegs.pair],
-    shareFirst: true,
+    results: [{ file: jpegs.pair, title: 'Коллаж' }],
     separate: [{ file: jpegs.before, title: 'До' }, { file: jpegs.after, title: 'После' }],
     onShareError: () => {
       if (rev === exportRevision) el('export-status').textContent = 'Не удалось открыть меню сохранения. Можно скачать JPEG.';
@@ -568,7 +581,7 @@ button('export').addEventListener('click', async () => {
   invalidateExports();
   const rev = exportRevision;
   exporting = true;
-  el('export-status').textContent = 'Готовим JPEG…';
+  el('export-status').textContent = '';
   renderPreview();
   try {
     const files = await exportJpegs(pair.before, pair.after, transform, crop, branding.appearance(`${operation}:${view.id}`, ''));
@@ -679,11 +692,13 @@ button('clear').addEventListener('click', () => {
     slot.ticket++;
     release(slot.photo);
     slot.photo = null;
+    slot.original = null;
     slot.loading = false;
     input(`photo-${i}`).value = '';
     el(`import-message-${i}`).textContent = '';
   });
   resetPairSettings();
+  el('pair-source-message').textContent = '';
   slots.forEach((_, i) => paintSource(i));
   [canvas('frame-0'), canvas('frame-1')].forEach(release);
   autoStatus('');

@@ -13,14 +13,14 @@ export const template = `
     <span class="brand welcome-mark" aria-hidden="true"><i></i></span>
     <h1 id="welcome-title">Фото до/после</h1>
     <div class="welcome-plans">
+      <button id="start-live" aria-label="Лайв-фото" aria-describedby="hint-live">
+        <strong>Лайв-фото</strong><span id="hint-live">Снять «До» и «После» с направляющими</span>
+      </button>
       <button id="start-close" aria-label="${planLabels.close}" aria-describedby="hint-close">
         <strong>${planLabels.close}</strong><span id="hint-close">Нос или зона операции крупно</span>
       </button>
       <button id="start-wide" aria-label="${planLabels.wide}" aria-describedby="hint-wide">
         <strong>${planLabels.wide}</strong><span id="hint-wide">Лицо целиком или область с окружением</span>
-      </button>
-      <button id="start-live" aria-label="Лайв-фото" aria-describedby="hint-live">
-        <strong>Лайв-фото</strong><span id="hint-live">Снять «До» и «После» с направляющими</span>
       </button>
     </div>
   </section>
@@ -35,7 +35,7 @@ export const template = `
   </div>
   <div id="series-workspace"></div>
   <div id="pair-workspace" hidden>
-  <section class="card" aria-labelledby="import-title">
+  <section id="pair-intake" class="card" aria-labelledby="import-title">
     <h2 id="import-title">Пара фотографий</h2>
     <div class="profile-settings">
       <label for="operation">Операция
@@ -61,6 +61,7 @@ export const template = `
       <p>Если используете метки, обе должны полностью помещаться в кадре вместе с белыми полями. Для «До» и «После» метки A и B должны соответствовать одним и тем же ориентирам вне области операции. Метки внутри обрезки будут видны в JPEG.</p>
       <a class="marker-download" href="${import.meta.env.BASE_URL}markers/markers-a-b.png" download="metki-a-b.png">Скачать метки A и B (PNG)</a>
     </details>
+    <div id="pair-source-panel" class="source-panel"><div id="pair-originals"></div><p id="pair-source-message" class="field-error" role="status"></p></div>
   </section>
   <section id="editor" class="card" aria-labelledby="review-title" hidden>
     <div class="section-head"><h2 id="review-title">Проверьте пару</h2><span class="ratio">4:5 на кадр</span></div>
@@ -111,7 +112,7 @@ export const template = `
     </div>
   </section>
   <section id="save" class="card save" hidden aria-labelledby="save-title">
-    <div><h2 id="save-title">Сохраните результат</h2><p>Один JPEG с парой и два отдельных JPEG.</p></div>
+    <h2 id="save-title">Сохранение</h2>
     <button id="export" class="primary">Подготовить JPEG</button>
     <p id="export-status" role="status"></p>
     <div id="downloads" class="result-saving" hidden></div>

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { unzipSync } from 'fflate';
+import { createHash } from 'node:crypto';
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 const synthetic = fixture('synthetic-face.jpg');
@@ -317,8 +317,14 @@ test('each operation exposes its supported angles', async ({ page }) => {
   }
 });
 
-test('series sorts six shuffled rhinoplasty photos and exports three composites in one ZIP', async ({ page }) => {
+test('series sorts six shuffled rhinoplasty photos and exports three separate composites and shares them together', async ({ page }) => {
   test.setTimeout(55_000);
+  await page.addInitScript(() => {
+    Object.defineProperties(navigator, {
+      canShare: { value: () => true },
+      share: { value: async ({ files }: ShareData) => Object.assign(window, { sentNames: files?.map(file => file.name) }) },
+    });
+  });
   await page.goto('/');
   await page.getByRole('button', { name: 'Общий план' }).tap();
   const quarter = fixture('synthetic-quarter.jpg');
@@ -331,31 +337,32 @@ test('series sorts six shuffled rhinoplasty photos and exports three composites 
   await expect(page.getByLabel('Ракурс фото 1, До')).toHaveValue('quarter-right');
   await expect(page.getByLabel('Ракурс фото 1, После')).toHaveValue('quarter-left');
   await expect(page.getByText('Выравнивание по внешним уголкам глаз', { exact: true })).toHaveCount(3);
-  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  await expect(page.locator('#series-downloads a')).toHaveCount(3);
   await expect(page.locator('#series-classification')).toBeHidden();
   await expect(page.getByText('Подогнать пару и кроп', { exact: true }).first()).toBeHidden();
-  const [download] = await Promise.all([
-    page.waitForEvent('download', { timeout: 8000 }),
-    page.getByText('Скачать ZIP', { exact: true }).click(),
-  ]);
-  expect(download.suggestedFilename()).toBe('do-posle-seriya.zip');
-  const archive = unzipSync(new Uint8Array(await readFile((await download.path())!)));
-  expect(Object.keys(archive).sort()).toEqual(['do-posle-frontal.jpg', 'do-posle-quarter-left.jpg', 'do-posle-quarter-right.jpg']);
-  for (const data of Object.values(archive)) {
-    expect([...data.slice(0, 2)]).toEqual([0xff, 0xd8]);
-    expect(Buffer.from(data).includes(Buffer.from('Exif\0\0'))).toBe(false);
-  }
-  const archiveLink = page.getByText('Скачать ZIP', { exact: true });
-  const originalUrl = await archiveLink.getAttribute('href');
+  const results = page.locator('#series-downloads');
+  const expected = ['do-posle-frontal.jpg', 'do-posle-quarter-left.jpg', 'do-posle-quarter-right.jpg'];
+  await results.getByRole('button', { name: 'Поделиться коллажами' }).tap();
+  expect(await page.evaluate(() => (window as unknown as { sentNames: string[] }).sentNames)).toEqual(expected);
+  const disclosure = results.getByText('Скачать коллажи', { exact: true });
+  await disclosure.tap();
+  const resultLink = results.locator(`[download="${expected[0]}"]`);
+  const [download] = await Promise.all([page.waitForEvent('download'), resultLink.tap()]);
+  expect(download.suggestedFilename()).toBe(expected[0]);
+  const data = await readFile((await download.path())!);
+  expect([...data.slice(0, 2)]).toEqual([0xff, 0xd8]);
+  expect(data.includes(Buffer.from('Exif\0\0'))).toBe(false);
+  const originalUrl = await resultLink.getAttribute('href');
   await page.getByRole('button', { name: 'Исправить результат' }).tap();
   await expect(page.locator('#series-classification')).toBeVisible();
   await page.getByText('Подогнать пару и кроп', { exact: true }).first().tap();
   const cropWidth = await page.locator('#series-frontal-crop-width').evaluate((node: HTMLInputElement) => node.valueAsNumber);
   await slider(page, 'series-frontal-crop-width', cropWidth * 0.8);
-  await expect(archiveLink).toBeHidden();
+  await expect(resultLink).toBeHidden();
   await page.getByRole('button', { name: 'Готово', exact: true }).tap();
-  await expect(archiveLink).toBeVisible();
-  await expect(archiveLink).not.toHaveAttribute('href', originalUrl!);
+  await expect(disclosure).toBeVisible();
+  await disclosure.tap();
+  await expect(resultLink).not.toHaveAttribute('href', originalUrl!);
   await expect(page.locator('#series-classification')).toBeHidden();
   await page.getByRole('button', { name: 'Очистить' }).tap();
   await expect(page.locator('#series-results')).toBeHidden();
@@ -377,7 +384,7 @@ test('series identifies torso angles by angle-specific marker sets and exports w
   await expect(page.getByLabel('Ракурс фото 1, До')).toHaveValue('quarter-left');
   await expect(page.getByLabel('Ракурс фото 1, После')).toHaveValue('quarter-right');
   await expect(page.getByText('Выравнивание по меткам A/B', { exact: true })).toHaveCount(3);
-  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  await expect(page.locator('#series-downloads a')).toHaveCount(3);
   expect(modelRequests).toEqual([]);
 });
 
@@ -397,7 +404,7 @@ test('unmarked torso series prepares exports after the missing angles are assign
   await expect(page.locator('.series-pair')).toHaveCount(3);
   await expect(page.getByText('Кадры отцентрированы. Точные опоры не найдены.', { exact: true })).toHaveCount(3);
   await expect(page.locator('#series-classification')).toBeHidden();
-  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  await expect(page.locator('#series-downloads a')).toHaveCount(3);
 });
 
 test('welcome exposes both plans and two photos immediately produce a single JPEG', async ({ page }) => {
@@ -474,7 +481,7 @@ test('one visible forehead fallback is shared across unoccluded and glasses phot
   await expect(page.locator('.series-pair')).toHaveCount(3, { timeout: 28_000 });
   await expect(page.getByText('Выравнивание по запасным опорам на лбу', { exact: true })).toHaveCount(1);
   await expect(page.getByText('Выравнивание по внешним уголкам глаз', { exact: true })).toHaveCount(2);
-  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  await expect(page.locator('#series-downloads a')).toHaveCount(3);
 });
 
 test('five tagged views export distinct basal and superior JPEGs', async ({ page }) => {
@@ -489,7 +496,7 @@ test('five tagged views export distinct basal and superior JPEGs', async ({ page
   await expect(page.locator('.series-pair')).toHaveCount(5, { timeout: 25_000 });
   await expect(page.getByRole('heading', { name: 'Базальный вид снизу' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Сверху со стороны головы' })).toBeVisible();
-  await expect(page.locator('#series-downloads a')).toHaveCount(6);
+  await expect(page.locator('#series-downloads a')).toHaveCount(5);
   await page.locator('#series-downloads summary').tap();
   await expect(page.locator('[download="do-posle-basal.jpg"]')).toBeVisible();
   await expect(page.locator('[download="do-posle-superior.jpg"]')).toBeVisible();
@@ -626,7 +633,7 @@ test('shadow analysis recovers a left quarter view without relighting the JPEG',
   await expect(page.locator('.series-pair')).toHaveCount(3, { timeout: 28_000 });
   const leftPair = page.locator('.series-pair').filter({ has: page.getByRole('heading', { name: 'Левый полупрофиль' }) });
   await expect(leftPair).toContainText('тени высветлены только для распознавания');
-  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  await expect(page.locator('#series-downloads a')).toHaveCount(3);
 });
 
 async function syntheticLogo(page: Page) {
@@ -658,7 +665,7 @@ test('branding changes series labels, one caption, footer text and a removable w
   const files = await Promise.all(['frontal', 'quarter-left', 'quarter-right'].map(id => markerPhoto(page, false, false, false, id)));
   await page.locator('#series-input-0').setInputFiles(files);
   await page.locator('#series-input-1').setInputFiles(files);
-  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  await expect(page.locator('#series-downloads a')).toHaveCount(3);
   const link = page.locator('[download="do-posle-frontal.jpg"]');
   async function watermarkPixels() {
     return link.evaluate(async (anchor: HTMLAnchorElement) => {
@@ -687,7 +694,7 @@ test('branding changes series labels, one caption, footer text and a removable w
   await panel.getByLabel('Логотип PNG или JPEG').setInputFiles(await syntheticLogo(page));
   await expect(panel.getByRole('img', { name: 'Предпросмотр JPEG с подписями и логотипом' })).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Убрать логотип' })).toBeVisible();
-  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  await expect(page.locator('#series-downloads a')).toHaveCount(3);
 
   const branded = await watermarkPixels();
   expect(branded.height).toBeGreaterThan(unbranded.height);
@@ -702,7 +709,7 @@ test('branding changes series labels, one caption, footer text and a removable w
   expect(texts.slice(-4).map(entry => parseFloat(entry.font.split('px')[0].split(' ').at(-1)!))).toEqual([48, 48, 38, 39]);
 
   await panel.getByRole('button', { name: 'Убрать логотип' }).tap();
-  await expect(page.locator('#series-downloads a')).toHaveCount(4);
+  await expect(page.locator('#series-downloads a')).toHaveCount(3);
   const restored = await watermarkPixels();
   restored.green.forEach((value, i) => expect(Math.abs(value - unbranded.green[i])).toBeLessThan(4));
 });
@@ -767,4 +774,53 @@ test('abdomen recognizes the rear marker sheet on both sides of a gallery series
   await expect(page.locator('.series-pair h3')).toHaveText('Сзади');
   await expect(page.getByText('Выравнивание по меткам A/B', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Скачать JPEG' })).toBeVisible();
+});
+
+
+test('a compact pair panel downloads and shares byte-identical originals independently of rendered JPEGs', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperties(navigator, {
+      canShare: { value: () => true },
+      share: { value: async ({ files }: ShareData) => {
+        const originals = await Promise.all((files ?? []).map(async file => {
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+          return { name: file.name, sha: Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('') };
+        }));
+        Object.assign(window, { sharedOriginals: originals });
+      } },
+    });
+  });
+  await page.goto('/?mode=pair');
+  await page.getByLabel('Опоры', { exact: true }).selectOption('manual');
+  const image = await readFile(fixture('oriented.jpg'));
+  const names = ['source-before.jpg', 'source-after.jpg'];
+  await page.locator('#photo-0').setInputFiles({ name: names[0], mimeType: 'image/jpeg', buffer: image });
+  await page.locator('#photo-1').setInputFiles({ name: names[1], mimeType: 'image/jpeg', buffer: image });
+  const originals = page.locator('#pair-originals details');
+  await expect(originals).toBeVisible();
+  await expect(originals).not.toHaveAttribute('open');
+  await originals.locator('summary').tap();
+  const saveOriginal = originals.locator(`[download="${names[0]}"]`);
+  const [download] = await Promise.all([page.waitForEvent('download'), saveOriginal.tap()]);
+  expect(await readFile((await download.path())!)).toEqual(image);
+  await originals.getByRole('button', { name: 'Поделиться исходниками' }).tap();
+  const sha = createHash('sha256').update(image).digest('hex');
+  await expect.poll(() => page.evaluate(() => (window as unknown as { sharedOriginals: unknown }).sharedOriginals))
+    .toEqual(names.map(name => ({ name, sha })));
+  await expect(page.locator('a[download$=".zip"]')).toHaveCount(0);
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+      HTMLCanvasElement.prototype.toBlob = encode;
+      Object.assign(window, { resumeExport: () => encode.call(this, callback, type, quality) });
+    };
+  });
+  await page.locator('#export').tap();
+  await expect(page.getByRole('button', { name: 'Готовим JPEG…' })).toBeDisabled();
+  await expect(page.locator('#export')).toHaveClass(/loading-text/);
+  expect(await page.locator('#export').evaluate(button => getComputedStyle(button, '::before').animationName)).toBe('busy-turn');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await page.locator('#export').evaluate(button => getComputedStyle(button, '::before').animationName)).toBe('none');
+  await page.evaluate(() => (window as unknown as { resumeExport: () => void }).resumeExport());
+  await expect(page.locator('#downloads [download="do-posle.jpg"]')).toBeVisible();
 });

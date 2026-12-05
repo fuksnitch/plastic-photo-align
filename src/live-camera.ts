@@ -7,6 +7,7 @@ import { createLiveDraft } from './live-draft.ts';
 import { matchLiveSeries, selectLiveShots, type LiveComparison, type LiveSetup, type LiveShot, type Stage } from './live-series.ts';
 import { inspectSeriesPhoto } from './series-analysis.ts';
 import { isFixedCamera, MainCameraUnavailable, openMainRearCamera } from './camera-stream.ts';
+import { mountOriginalSaving } from './result-saving.ts';
 
 const stages = [
   { label: 'До', slug: 'do' },
@@ -18,8 +19,8 @@ const markup = `
   <div class="section-head"><h2 id="live-title" tabindex="-1">Лайв-фото</h2><button id="live-back" class="quiet">На главную</button></div>
   <div class="profile-settings live-settings">
     <label>Операция<select id="live-operation">${Object.entries(operations).map(([id, op]) => `<option value="${id}">${op.label}</option>`).join('')}</select></label>
-    <label>Ракурс / подсказка<select id="live-view"></select></label>
     <label>Кадрирование<select id="live-plan">${Object.entries(planLabels).map(([id, label]) => `<option value="${id}"${id === 'wide' ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+    <label>Ракурс / подсказка<select id="live-view"></select></label>
   </div>
   <div class="segmented live-stages" role="group" aria-label="Какой кадр снимаем">
     ${stages.map(({ label }, i) => `<button id="live-stage-${i}" aria-pressed="${i === 0}">${label}</button>`).join('')}
@@ -36,7 +37,7 @@ const markup = `
   </div>
   <div id="live-capture-actions" class="live-capture-actions" hidden>
     <button id="live-capture" class="primary">Снять фото «До»</button>
-    <label class="slider"><span>Видимость направляющих</span><input id="live-opacity" type="range" min="0" max="100" value="68"></label>
+    <label class="slider"><span>Направляющие</span><input id="live-opacity" type="range" min="0" max="100" value="68"></label>
   </div>
   <div class="live-actions" id="live-reference-actions" hidden>
     <button id="live-load-reference" class="quiet">Загрузить фото «До»</button>
@@ -51,6 +52,7 @@ const markup = `
   </div>
   <p id="live-match-status" class="profile-hint live-status" role="status" hidden></p>
   <ul id="live-gaps" class="live-gaps profile-hint" hidden></ul>
+  <div id="live-originals" class="source-panel"></div>
   <details id="live-review" hidden><summary id="live-review-title">Кадры серии</summary>
     <div class="live-shots" id="live-shots"></div>
     <button id="live-clear" class="quiet">Удалить черновик</button>
@@ -122,6 +124,9 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
   const view = () => (select('view').value || null) as SeriesView | null;
   const plan = () => select('plan').value as CapturePlan;
   const feedback = (message: string) => { el('feedback').textContent = message; };
+  const updateOriginals = mountOriginalSaving(el('originals'), () => {
+    feedback('Меню отправки недоступно. Исходники можно скачать отдельно.');
+  });
   const compare = () => setup ? matchLiveSeries(shots, setup) : null;
 
   function syncViews() {
@@ -129,19 +134,22 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       ...operations[operation()].views.map(({ id, label }) => new Option(label, id)));
   }
 
-  function urlFor(shot: LiveShot) {
-    let url = urls.get(shot.id);
+  function urlFor(shot: LiveShot, original = false) {
+    const key = original && shot.original ? `${shot.id}:original` : shot.id;
+    let url = urls.get(key);
     if (!url) {
-      url = URL.createObjectURL(shot.file);
-      urls.set(shot.id, url);
+      url = URL.createObjectURL(original ? shot.original ?? shot.file : shot.file);
+      urls.set(key, url);
     }
     return url;
   }
 
   function releaseUrl(id: string) {
-    const url = urls.get(id);
-    if (url) URL.revokeObjectURL(url);
-    urls.delete(id);
+    for (const key of [id, `${id}:original`]) {
+      const url = urls.get(key);
+      if (url) URL.revokeObjectURL(url);
+      urls.delete(key);
+    }
   }
 
   function referenceShot() {
@@ -191,18 +199,21 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     });
     picker.addEventListener('blur', () => { picker.value = shot.angle ?? ''; });
     const download = document.createElement('a');
-    download.href = urlFor(shot);
-    download.download = shot.file.name;
-    download.textContent = 'Скачать JPEG';
+    const original = shot.original ?? shot.file;
+    download.href = urlFor(shot, true);
+    download.download = original.name;
+    download.className = 'save-action';
+    download.textContent = 'Скачать';
     const actions = document.createElement('div');
     actions.className = 'live-shot-actions';
     actions.append(download);
-    if (navigator.canShare?.({ files: [shot.file] })) {
+    if (navigator.share && navigator.canShare?.({ files: [original] })) {
       const share = document.createElement('button');
+      share.className = 'save-action';
       share.textContent = 'Поделиться';
       share.addEventListener('click', () => {
-        void navigator.share({ files: [shot.file], title: `Фото «${label}»` }).catch(error => {
-          if (error.name !== 'AbortError') feedback('Не удалось открыть меню сохранения. Можно скачать JPEG.');
+        void navigator.share({ files: [original], title: `Фото «${label}»` }).catch(error => {
+          if (error.name !== 'AbortError') feedback('Не удалось открыть меню отправки. Можно скачать исходник.');
         });
       });
       actions.append(share);
@@ -264,6 +275,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     el('frame').hidden = !stream;
     el('capture-actions').hidden = !running;
     el('retry-actions').hidden = starting || running || !message;
+    el('status').classList.toggle('loading-text', starting);
     el('reference-actions').hidden = stage !== 1;
     const chosen = view();
     el('status').textContent = message || (referenceShot() ? 'Совместите ориентиры с контуром кадра «До».' :
@@ -277,7 +289,8 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       button(`stage-${i}`).setAttribute('aria-pressed', String(i === stage));
       button(`stage-${i}`).disabled = busy;
     });
-    button('capture').textContent = `Снять фото «${stages[stage].label}»`;
+    button('capture').textContent = busy ? 'Сохраняем…' : `Снять фото «${stages[stage].label}»`;
+    button('capture').classList.toggle('loading-text', busy);
     button('capture').disabled = busy || !running;
     button('load-reference').disabled = busy;
     button('next-stage').hidden = stage !== 0 || !before;
@@ -295,6 +308,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
         'Кадры серии сохраняются в черновике в этом браузере. Его можно удалить после экспорта.');
     const matchStatus = el('match-status');
     matchStatus.hidden = !some;
+    matchStatus.classList.toggle('loading-text', pending > 0);
     const unknown = shots.filter(shot => shot.scanned && !shot.angle).length;
     matchStatus.textContent = pending ? `Определяем ракурсы · ${pending}` : before && after ?
       [`Пар готово: ${result?.pairs.length ?? 0}.`, result?.missing ? `Кадров без пары: ${result.missing}.` : '',
@@ -314,6 +328,9 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       }));
     }
     onDraft(shots.length);
+    updateOriginals(shots.map((shot, i) => ({ file: shot.original ?? shot.file,
+      title: `${stages[shot.stage].label} · ${shot.angle ? seriesViewLabel(operation(), shot.angle) : i + 1}`,
+    })));
     renderShots();
     paintGuide();
   }
@@ -406,7 +423,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
     } finally { scanning = false; }
   }
 
-  async function saveShot(next: Stage, source: (name: string) => Promise<File>) {
+  async function saveShot(next: Stage, source: (name: string) => Promise<File>, original?: File) {
     if (busy) return;
     busy = true;
     feedback('');
@@ -415,7 +432,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       const chosen = view();
       const currentSetup = setup ?? { id: crypto.randomUUID(), operation: operation(), plan: plan() };
       const file = await source(`${stages[next].slug}-${++shotNumber}.jpg`);
-      const shot: LiveShot = { id: crypto.randomUUID(), stage: next, file, angle: chosen, scanned: !!chosen, manualAngle: !!chosen,
+      const shot: LiveShot = { id: crypto.randomUUID(), stage: next, file, original, angle: chosen, scanned: !!chosen, manualAngle: !!chosen,
         takenAt: Date.now(), preferredAt: 0 };
       try {
         await draft.append(currentSetup, shot);
@@ -512,7 +529,7 @@ export function mountLiveCamera(root: HTMLElement, onBack: () => void, onGallery
       const photo = await importPhoto(file, 1500);
       try { return await makeJpeg(photo, photo.width, photo.height, name); }
       finally { release(photo); }
-    });
+    }, file);
   });
   el('capture').addEventListener('click', () => {
     const track = stream?.getVideoTracks()[0];

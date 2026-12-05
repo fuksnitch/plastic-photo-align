@@ -1,4 +1,4 @@
-import { renderResultSaving } from './result-saving.ts';
+import { mountOriginalSaving, renderResultSaving, type ResultFile } from './result-saving.ts';
 import { adjust, center, centeredFit, covers, cropAt, identity, initialCrop, neutral,
   type Adjustment, type Rect, type Transform } from './alignment.ts';
 import { exportPairJpeg, paintBrandPreview } from './export-jpeg.ts';
@@ -19,6 +19,7 @@ const seriesMaxEdge = 1600;
 const nextFrame = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 type Shot = {
+  file: File;
   photo: HTMLCanvasElement;
   angle: SeriesView | null;
   marker: MarkerPair | null;
@@ -47,7 +48,7 @@ const sliderSpecs = [
 ] as const;
 
 const markup = `
-<section class="card" aria-labelledby="series-title">
+<section id="series-intake" class="card" aria-labelledby="series-title">
   <div class="section-head intake-head">
     <h2 id="series-title" tabindex="-1">Загрузите фото</h2>
     <button id="series-plan-switch" class="quiet" type="button" aria-label="Сменить план съёмки">${planLabels.wide}</button>
@@ -58,6 +59,8 @@ const markup = `
     <p id="series-live-error" class="field-error" role="status"></p>
     <button id="series-resume-live" class="quiet">К кадрам серии</button>
   </div>
+  <details id="series-intake-tools" class="series-intake-tools" open>
+  <summary id="series-intake-summary" hidden>Фото и настройки серии</summary>
   <label class="series-operation" for="series-operation" id="series-operation-control" hidden>Операция для серии
     <select id="series-operation" aria-label="Операция для серии">${Object.entries(operations).map(([id, op]) => `<option value="${id}">${op.label}</option>`).join('')}</select>
   </label>
@@ -78,6 +81,8 @@ const markup = `
     <div class="series-sheets">${seriesViews.map(id =>
       `<a id="series-sheet-${id}" href="${import.meta.env.BASE_URL}markers/series-${id}.png" download>Метки · ${seriesViewLabel('rhinoplasty', id)}</a>`).join('')}</div>
   </details>
+  </details>
+  <div id="series-source-panel" class="source-panel"><div id="series-originals"></div><p id="series-source-message" class="field-error" role="status"></p></div>
   <p id="series-status" class="status" role="status" hidden></p>
   <details id="series-classification" hidden>
     <summary>Проверить или исправить ракурсы</summary>
@@ -90,7 +95,7 @@ const markup = `
     <button id="series-edit" class="quiet" aria-pressed="false">Исправить результат</button>
   </div>
   <p id="series-export-status" class="profile-hint" role="status"></p>
-  <div id="series-downloads" class="result-saving"></div>
+  <div id="series-delivery" class="series-delivery"><div id="series-downloads" class="result-saving"></div></div>
   <details id="series-branding" class="brand-settings"></details>
   <button id="series-retry" class="quiet" hidden>Повторить подготовку</button>
   <div id="series-pairs"></div>
@@ -157,6 +162,8 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   let exportFailed = false;
   let editing = false;
   let captured = false;
+  let capturedOriginals: ResultFile[] = [];
+  let intakeCollapsed = false;
   let pendingExport: ReturnType<typeof setTimeout> | null = null;
   let urls: string[] = [];
 
@@ -179,6 +186,28 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
       },
     })),
   );
+
+  const updateOriginals = mountOriginalSaving(el('series-originals'), () => {
+    el('series-source-message').textContent = 'Меню отправки недоступно. Исходники можно скачать отдельно.';
+  });
+
+  function syncOriginals() {
+    const files = captured ? capturedOriginals : shots.flatMap((group, stage) => group.map((shot, i) => ({
+      file: shot.file,
+      title: shot.angle ? `${sideLabels[stage]} · ${seriesViewLabel(operation, shot.angle)}` : `${sideLabels[stage]} · ${i + 1}`,
+    })));
+    const panel = el('series-source-panel');
+    const home = el(pairs.size ? 'series-delivery' : 'series-intake');
+    if (panel.parentElement !== home) home.append(panel);
+    panel.hidden = !files.length;
+    updateOriginals(files);
+  }
+
+  function showExportStatus(message: string, busy = false) {
+    const status = el('series-export-status');
+    status.textContent = message;
+    status.classList.toggle('loading-text', busy);
+  }
 
   function forgetExports() {
     exportGeneration++;
@@ -208,29 +237,28 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   }
 
   function requestExports(delay = 0) {
-    const status = el('series-export-status');
     if (loading.some(Boolean)) {
-      status.textContent = 'Обрабатываем фотографии…';
+      showExportStatus('Обрабатываем фотографии…', true);
       return;
     }
     if (pairs.size !== count() || !count()) {
-      status.textContent = !count() ? 'Для полного набора выберите одинаковое количество снимков «До» и «После».' :
-        `Собрано пар: ${pairs.size} из ${count()}. Уточните оставшиеся ракурсы.`;
+      showExportStatus(!count() ? 'Для полного набора выберите одинаковое количество снимков «До» и «После».' :
+        `Собрано пар: ${pairs.size} из ${count()}. Уточните оставшиеся ракурсы.`);
       return;
     }
     const currentPairs = [...pairs.values()];
     if (currentPairs.some(pair => !hasCoverage(pair))) {
-      status.textContent = 'Исправьте обрезку, чтобы сохранить серию целиком.';
+      showExportStatus('Исправьте обрезку, чтобы сохранить серию целиком.');
       return;
     }
     if (urls.length || exportFailed) return;
     if (editing) {
-      status.textContent = 'Нажмите «Готово», чтобы сохранить новую версию серии.';
+      showExportStatus('Нажмите «Готово», чтобы сохранить новую версию серии.');
       return;
     }
 
-    status.textContent = 'Готовим JPEG…';
     if (exporting || pendingExport !== null) return;
+    showExportStatus('Готовим JPEG…', true);
     pendingExport = setTimeout(() => {
       pendingExport = null;
       void prepareExports();
@@ -280,6 +308,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   function renderPairs() {
     const area = el('series-pairs');
     el('series-results').hidden = !pairs.size;
+    syncOriginals();
     area.querySelectorAll('canvas').forEach(release);
     area.innerHTML = [...pairs].map(([id, pair]) => {
       const label = pairLabel(pair);
@@ -381,6 +410,15 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   function render() {
     const ready = shots.some(group => group.length);
     const busy = loading.some(Boolean);
+    const intakeTools = el<HTMLDetailsElement>('series-intake-tools');
+    intakeTools.hidden = captured;
+    el('series-intake-summary').hidden = !bothGroups() || captured;
+    if (!bothGroups()) intakeTools.open = true;
+    else if (!busy && ready && pairs.size === count() && !intakeCollapsed) {
+      intakeTools.open = false;
+      intakeCollapsed = true;
+    }
+    syncOriginals();
     operationField.disabled = busy;
     el('series-title').textContent = captured ? 'Серия «До / После»' : 'Загрузите фото';
     el('series-upload-slots').hidden = captured;
@@ -398,6 +436,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     block.replaceChildren();
     for (let group = 0; !captured && group < shots.length; group++) {
       const list = shots[group];
+      field(`series-input-${group}`).parentElement?.classList.toggle('slot-loading', loading[group]);
       el(`series-action-${group}`).textContent = loading[group] ? 'Открываем фото…' : list.length ? 'Заменить фото' : 'Выбрать фото';
       const pane = document.createElement('section');
       const heading = document.createElement('h3');
@@ -440,6 +479,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
         unresolved ? 'Укажите ракурс для кадров, которые не удалось разбить на пары.' :
           ready && !count() ? 'Выберите одинаковое количество снимков в обеих группах.' : '';
     status.hidden = !status.textContent;
+    status.classList.toggle('loading-text', busy);
     syncEditing();
     requestExports();
     onChange();
@@ -479,7 +519,7 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
       const maxEdge = Math.floor(seriesMaxEdge * Math.min(1, Math.sqrt(3 / files.length)));
       for (const file of files) {
         const photo = await importPhoto(file, maxEdge);
-        next.push({ photo, angle: null, marker: null, face: null });
+        next.push({ file, photo, angle: null, marker: null, face: null });
         if (!current()) return;
       }
       await classify(next, current, selectedViews);
@@ -532,43 +572,29 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     exporting = true;
     const generation = exportGeneration;
     try {
-      const files: File[] = [];
-      const labels: string[] = [];
+      const results: ResultFile[] = [];
       for (const [id, pair] of pairs) {
         const label = pairLabel(pair);
-        labels.push(label);
-        files.push(await exportPairJpeg(
+        showExportStatus(`Готовим JPEG · ${results.length + 1} из ${pairs.size}`, true);
+        const file = await exportPairJpeg(
           pair.before.photo, pair.after.photo, currentTransform(pair), pair.crop,
           id === 'single' ? 'do-posle.jpg' : `do-posle-${id}.jpg`, branding.appearance(brandKey(pair), label), pair.framing.crop,
-        ));
+        );
         if (generation !== exportGeneration) return;
-      }
-      let main = { file: files[0], label: 'Скачать JPEG' };
-      if (files.length > 1) {
-        const { zipSync } = await import('fflate');
-        const entries: Record<string, Uint8Array> = {};
-        for (const file of files) entries[file.name] = new Uint8Array(await file.arrayBuffer());
-        if (generation !== exportGeneration) return;
-        const archive = zipSync(entries, { level: 0 });
-        main = { file: new File([new Uint8Array(archive)], 'do-posle-seriya.zip', { type: 'application/zip' }), label: 'Скачать ZIP' };
+        results.push({ file, title: label });
       }
       urls = renderResultSaving(el('series-downloads'), {
-        main,
-        share: files,
-        shareFirst: files.length === 1,
-        separate: files.length > 1 ? files.map((file, i) => ({ file, title: labels[i] })) : [],
+        results,
         onShareError: () => {
-          if (generation === exportGeneration) {
-            el('series-export-status').textContent = 'Не удалось открыть меню сохранения. Файлы доступны для скачивания.';
-          }
+          if (generation === exportGeneration) showExportStatus('Меню отправки недоступно. Коллажи можно скачать отдельно.');
         },
       });
-      el('series-export-status').textContent = files.length === 1 ? 'Сравнение готово.' : `Готово JPEG: ${files.length}.`;
+      showExportStatus(results.length === 1 ? 'Сравнение готово' : `Коллажи готовы · ${results.length}`);
     } catch {
       if (generation === exportGeneration) {
         exportFailed = true;
         button('series-retry').hidden = false;
-        el('series-export-status').textContent = 'Не удалось подготовить серию.';
+        showExportStatus('Не удалось подготовить серию.');
       }
     } finally {
       exporting = false;
@@ -602,6 +628,9 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
   function clear() {
     editing = false;
     captured = false;
+    capturedOriginals = [];
+    intakeCollapsed = false;
+    el('series-source-message').textContent = '';
     closeSeriesDetector();
     el('series-live-notice').hidden = true;
     el('series-upload-hint').hidden = false;
@@ -633,10 +662,13 @@ export function mountSeries(root: HTMLElement, onChange: () => void, changePlan:
     closeBrandEditor: brandEditor.close,
     setPlan,
     clear,
-    loadCapturedSeries({ setup, pairs, missing, alternates }: LiveComparison) {
+    loadCapturedSeries({ setup, pairs, shots: draftShots, missing, alternates }: LiveComparison) {
       clear();
       captured = true;
       operation = setup.operation;
+      capturedOriginals = draftShots.map((shot, i) => ({ file: shot.original ?? shot.file,
+        title: `${sideLabels[shot.stage]} · ${shot.angle ? seriesViewLabel(operation, shot.angle) : i + 1}`,
+      }));
       operationField.value = operation;
       setPlan(setup.plan);
       el('series-live-notice').hidden = false;
